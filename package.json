@@ -1,0 +1,38 @@
+{
+  "name": "stickify",
+  "version": "1.0.0",
+  "description": "Turn GIFs and short videos from X, Tenor or GIPHY into WhatsApp stickers, in the browser.",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jsquash/webp": "^1.5.0",
+    "fflate": "^0.8.3",
+    "gifenc": "^1.0.3",
+    "idb-keyval": "^6.3.0",
+    "lucide-react": "^1.77.0",
+    "mediabunny": "^1.66.2",
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "sonner": "^2.0.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}
