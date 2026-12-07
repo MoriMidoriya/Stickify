@@ -7,8 +7,9 @@
     "node": "24.x"
   },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "node scripts/build-extension.mjs && next dev",
+    "build": "node scripts/build-extension.mjs && next build",
+    "extension": "node scripts/build-extension.mjs",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",

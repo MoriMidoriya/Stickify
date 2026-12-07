@@ -25,6 +25,7 @@ import { encodeSoundFile } from "@/lib/sound/encode";
 import { STICKER_SIZE } from "@/lib/sticker/render";
 import type { StickerResult } from "@/lib/stickerConverter";
 import { SendToWhatsApp } from "./SendToWhatsApp";
+import { SoundStickerSend } from "./SoundStickerSend";
 import { Button, ProgressBar } from "./ui";
 
 export type GalleryState =
@@ -123,8 +124,8 @@ function SoundOnlyButton({ sound, fileName }: { sound: AudioBuffer; fileName: st
 
 /**
  * The "phone gallery" route: a clip (or PNG) for WhatsApp's own sticker maker.
- * For a sticker with sound this is the main route, because that sticker maker
- * is the only way to attach sound today.
+ * For a sticker with sound it is the second choice: that sticker maker only
+ * offers sound on accounts where WhatsApp has switched it on.
  */
 function GalleryExport({
   animated,
@@ -171,23 +172,15 @@ function GalleryExport({
   }
 
   return (
-    <div
-      className={
-        sound
-          ? "rounded-xl border border-accent/40 bg-accent-soft/40 p-3.5"
-          : "rounded-xl border border-line bg-surface-2/50 p-3.5"
-      }
-    >
+    <div className="rounded-xl border border-line bg-surface-2/50 p-3.5">
       {sound ? (
         <>
-          <p className="flex items-center gap-2 text-sm font-semibold text-fg">
-            <Volume2 className="size-4 text-accent" aria-hidden />
-            Send it as a sound sticker
-          </p>
+          <p className="text-sm font-medium text-fg">Or use WhatsApp&apos;s own sticker maker on your phone</p>
           <p className="mt-1 text-xs leading-5 text-muted">
-            WhatsApp only attaches sound in its own sticker maker. Make a short clip that carries your
-            sound ({formatSeconds(Math.min(sound.duration, animated ? GALLERY_MAX_SECONDS : sound.duration))}),
-            then let WhatsApp turn it into the sticker.
+            This only works if WhatsApp&apos;s sticker maker shows an <strong>audio button</strong> at the
+            top, and most accounts don&apos;t have it yet. If yours does, make a short clip that carries
+            your sound ({formatSeconds(Math.min(sound.duration, animated ? GALLERY_MAX_SECONDS : sound.duration))})
+            and let WhatsApp turn it into the sticker.
           </p>
         </>
       ) : (
@@ -255,8 +248,7 @@ function GalleryExport({
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           {sound && videoSupported && !made?.hasSound ? (
             <Button
-              variant={made ? "secondary" : "primary"}
-              size={made ? "sm" : "md"}
+              size="sm"
               onClick={() => onMake("mp4")}
               icon={<Film className="size-4" aria-hidden />}
             >
@@ -310,9 +302,8 @@ function GalleryExport({
             </NumberedStep>
           </ol>
           <p className="mt-2 text-xs leading-5 text-muted">
-            WhatsApp is still rolling sound stickers out, so the audio button may not be on your phone
-            yet. The .webp file and sticker packs are silent for now: WhatsApp hasn&apos;t opened sound
-            to sticker apps.
+            No audio button? WhatsApp hasn&apos;t switched sound stickers on for your account, and the
+            sticker will come out silent. Send it from WhatsApp Web instead, as described above.
           </p>
         </>
       ) : animated && videoSupported && !made && !working ? (
@@ -437,17 +428,17 @@ export function ResultCard({
           <p className="text-xs leading-5 text-muted">
             Add three or more stickers to a pack to install them in WhatsApp through the Sticker
             Maker app. The .webp on its own is for sticker apps that import files.
-            {sound ? " Both are silent: the sound is sent with the clip below." : ""}
+            {sound ? " Both are silent: WhatsApp adds the sound when the sticker is sent, see below." : ""}
           </p>
         </div>
       </div>
 
-      {/* With sound, the clip is the way to send it, so it comes first. */}
-      {sound ? galleryExport : null}
+      {/* Keyed by the sticker, so a new one starts without the last one's "sent" state. */}
+      {sound ? <SoundStickerSend key={previewUrl} sticker={result} sound={sound} name={fileName} /> : null}
 
       <SendToWhatsApp stickers={[{ id: "result", webp: result.blob }]} noun="this sticker" />
 
-      {sound ? null : galleryExport}
+      {galleryExport}
     </div>
   );
 }

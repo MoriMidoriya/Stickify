@@ -67,6 +67,50 @@ export async function encodeM4a(audio: AudioBuffer): Promise<Blob> {
   return new Blob([target.buffer], { type: "audio/mp4" });
 }
 
+/** The audio type WhatsApp uses for voice notes and for the sound of a sound sticker. */
+export const OGG_OPUS_MIME = "audio/ogg; codecs=opus";
+
+/** Mix every channel down to one. */
+function toMono(audio: AudioBuffer): AudioBuffer {
+  if (audio.numberOfChannels === 1) return audio;
+  const mono = new AudioBuffer({ length: audio.length, numberOfChannels: 1, sampleRate: audio.sampleRate });
+  const out = mono.getChannelData(0);
+  for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+    const data = audio.getChannelData(channel);
+    for (let index = 0; index < out.length; index++) out[index] += data[index];
+  }
+  for (let index = 0; index < out.length; index++) out[index] /= audio.numberOfChannels;
+  return mono;
+}
+
+/**
+ * Encode as mono Opus in an Ogg container, the format of a WhatsApp voice
+ * note. Needs the browser's own Opus encoder (Chrome, Edge, Brave, Firefox).
+ */
+export async function encodeOgg(audio: AudioBuffer, bitrate = 48_000): Promise<Uint8Array> {
+  const mediabunny = await import("mediabunny");
+  const supported = await mediabunny
+    .canEncodeAudio("opus", { numberOfChannels: 1, sampleRate: audio.sampleRate, bitrate })
+    .catch(() => false);
+  if (!supported) throw new Error("This browser has no Opus encoder.");
+
+  const target = new mediabunny.BufferTarget();
+  const output = new mediabunny.Output({ format: new mediabunny.OggOutputFormat(), target });
+  const source = new mediabunny.AudioBufferSource({ codec: "opus", bitrate });
+  output.addAudioTrack(source);
+  try {
+    await output.start();
+    await source.add(toMono(audio));
+    source.close();
+    await output.finalize();
+  } catch (error) {
+    await output.cancel().catch(() => {});
+    throw error;
+  }
+  if (!target.buffer) throw new Error("The audio encoder produced no data.");
+  return new Uint8Array(target.buffer);
+}
+
 /** Uncompressed 16-bit WAV. Needs no codec, so it works in every browser. */
 export function encodeWav(audio: PcmAudio): Blob {
   const channels = audio.numberOfChannels;

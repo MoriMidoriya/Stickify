@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Stickify Companion",
+  "short_name": "Stickify",
+  "description": "Sends sound stickers made on Stickify from WhatsApp Web. Unofficial: not made or approved by WhatsApp.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage"],
+  "host_permissions": ["https://web.whatsapp.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Open Stickify"
+  },
+  "icons": {
+    "128": "icon.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://stickify-gold.vercel.app/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["site.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["whatsapp.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["whatsapp-page.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  }
+}

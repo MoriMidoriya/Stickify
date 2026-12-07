@@ -1,5 +1,6 @@
 import { ChevronDown, Info, Package, Smartphone, Volume2 } from "lucide-react";
 import type { ReactNode } from "react";
+import { COMPANION_DOWNLOAD } from "@/lib/client/companion";
 
 /**
  * "How to add to WhatsApp" guide. Plain <details> elements: no JavaScript,
@@ -65,8 +66,8 @@ export function HowToGuide() {
         How to add your sticker to WhatsApp
       </h2>
       <p className="mt-1 max-w-2xl text-sm text-muted">
-        WhatsApp doesn&apos;t let a website install stickers for you, so the last step happens on
-        your phone. There are three ways to do it.
+        WhatsApp doesn&apos;t let a website install stickers for you, so the last step happens in
+        WhatsApp. There are three ways to do it.
       </p>
 
       <div className="mt-4 space-y-3">
@@ -74,37 +75,50 @@ export function HowToGuide() {
           open
           icon={<Volume2 className="size-5" aria-hidden />}
           title="As a sound sticker"
-          summary="A sticker that plays your voice or a sound. Made in WhatsApp's own sticker maker."
+          summary="A sticker that plays your voice or a sound. Sent from WhatsApp Web on a computer."
         >
           <ol className="space-y-2.5">
             <Step number={1}>
+              On a computer, in Chrome, Edge or Brave, install the{" "}
+              <a href={COMPANION_DOWNLOAD} download className="font-medium text-accent underline">
+                Stickify Companion extension
+              </a>
+              : unzip the download, open <code>chrome://extensions</code>, switch on{" "}
+              <strong>Developer mode</strong>, press <strong>Load unpacked</strong> and choose the
+              unzipped folder. You only do this once.
+            </Step>
+            <Step number={2}>
               In the editor, open <strong>Sound</strong> and keep the clip&apos;s own sound,{" "}
               <strong>record your voice</strong>, add an <strong>audio file</strong>, or{" "}
               <strong>find a sound</strong>. Trim it, set where it starts and how loud it is, then
-              tap <strong>Create sticker</strong>.
-            </Step>
-            <Step number={2}>
-              Tap <strong>Make clip with sound</strong> and save it to your phone&apos;s gallery. On
-              iPhone choose Save or share, then <strong>Save Video</strong>.
+              press <strong>Create sticker</strong>.
             </Step>
             <Step number={3}>
-              In WhatsApp, open any chat, tap the sticker icon, then <strong>Create</strong>, and
-              pick the saved clip.
+              Press <strong>Open in WhatsApp Web</strong>. WhatsApp Web opens with a Stickify card
+              showing your sticker.
             </Step>
             <Step number={4}>
-              Tap the <strong>audio button</strong> at the top and keep the{" "}
-              <strong>original audio</strong>. If WhatsApp asks for a sound file instead, use{" "}
-              <strong>Download sound only</strong> in Stickify and import that file.
+              Open a chat and press <strong>Send to this chat</strong>, or press{" "}
+              <strong>Send to myself</strong>. Nothing is sent before you press one of them.
             </Step>
             <Step number={5}>
-              Send it. Tap the sticker in the chat and choose <strong>Add to Favorites</strong> to
-              keep it.
+              On your phone, tap the sticker and choose <strong>Add to Favorites</strong>. After
+              that you can send it from your phone like any other sticker.
             </Step>
           </ol>
           <p className="mt-3 text-xs leading-5 text-muted">
-            WhatsApp plays up to about 5 seconds of sound and is still rolling the feature out, so
-            the audio button may not be on your phone yet. Only WhatsApp&apos;s own sticker maker
-            can attach sound: the .webp file, sticker packs and sticker apps are silent for now.
+            Why an extension? In WhatsApp a sound sticker is a sticker with a sound file attached at
+            the moment it is sent. WhatsApp&apos;s own sticker maker can do that, but only on accounts
+            where WhatsApp has switched the audio button on, and a website can&apos;t send messages
+            for you. The extension does it from WhatsApp Web. It is unofficial: WhatsApp doesn&apos;t
+            approve tools like it, and it can stop working when WhatsApp Web changes. The .webp
+            file, sticker packs and sticker apps stay silent.
+          </p>
+          <p className="mt-2 text-xs leading-5 text-muted">
+            Does your WhatsApp show an audio button at the top of its sticker maker? Then you can
+            skip the extension: make the <strong>clip with sound</strong> under the finished sticker,
+            save it to your phone, pick it in WhatsApp&apos;s sticker maker and keep the original
+            audio.
           </p>
           <p className="mt-2 text-xs leading-5 text-muted">
             Need a sound? Besides the Myinstants search in the editor, free sounds are at{" "}

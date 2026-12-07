@@ -4,8 +4,9 @@ Turn GIFs and short videos from X (Twitter), Tenor, GIPHY, any direct media link
 into WhatsApp-ready stickers: 512×512 animated WebP under 500 KB (still stickers under 100 KB).
 
 Stickers can carry sound: the video's own audio, a voice recording, an audio file or a sound found
-on Myinstants, trimmed and mixed in the editor and delivered as a short MP4 that WhatsApp's own
-sticker maker turns into a sound sticker.
+on Myinstants, trimmed and mixed in the editor. A sound sticker is sent from WhatsApp Web with the
+small Stickify Companion browser extension in [`extension/`](extension/README.md), because a
+website cannot send WhatsApp messages.
 
 All media processing happens in the visitor's browser. The server only resolves links and relays
 the sound files a visitor picks.
@@ -19,6 +20,8 @@ the sound files a visitor picks.
 | `lib/stickerConverter.ts` | Browser | Frames → 512×512 canvas → libwebp (WASM, worker threads) → animated WebP, with a quality search that guarantees the size limit. |
 | `lib/galleryExport.ts` | Browser | MP4 video or GIF (PNG for stills) for WhatsApp's own "Create sticker" tool. With sound, the MP4 gets an AAC track and is checked for one video and one audio track before it is offered. |
 | `lib/sound/` | Browser | Decodes the part of a sound that is used, mixes the layers (trim, start offset, volume, fades, loudness) at 48 kHz, and encodes AAC (`.m4a`, WAV as a fallback). Also the microphone recorder and the editor's sound preview. |
+| `lib/sticker/soundSticker.ts`, `lib/sticker/metadata.ts` | Browser | The sound sticker as WhatsApp sends it: the sound as mono Ogg Opus, and the animated WebP with the sound's SHA-256 written into its metadata. |
+| `extension/` | Browser extension | Stickify Companion: takes that pair from the page and sends it from WhatsApp Web when the visitor presses Send. `scripts/build-extension.mjs` zips it to `public/stickify-companion.zip`. |
 | `lib/project/` | Browser | The editable sticker: picture settings, sound layers and added sounds, saved in IndexedDB with the source file so a sticker can be reopened. |
 | `app/api/sounds/search` | Vercel Function | Searches the official Myinstants API and returns names, links and MP3 URLs. Stores nothing. |
 | `app/api/sounds/file` | Vercel Function | Relays one Myinstants MP3 (max 3 MB) to the browser, which cannot fetch it cross-origin. Accepts only `https://www.myinstants.com/media/sounds/*.mp3`. |
@@ -26,16 +29,52 @@ the sound files a visitor picks.
 
 ### Sound stickers
 
-WhatsApp attaches sound only in its own sticker maker (chat → sticker icon → Create → audio
-button). No sticker file format, pack format or third-party sticker app can carry it, so:
+In WhatsApp a sound sticker is not a file format. It is an ordinary sticker message with a second,
+separately encrypted file attached when it is sent: the sound (`stickerAudio`). The two are tied
+together by the sound's SHA-256, stored in the sticker's WebP metadata as `sound-sha256`. So the
+sound has to be attached by whatever sends the message, and there are two ways to get that:
 
-- The sticker itself (`.webp`), `.wastickers` packs and the pack `.zip` stickers are **silent**.
-- **Make clip with sound** produces an H.264 + AAC MP4. In WhatsApp's sticker maker, pick the clip
-  and keep its original audio. **Download sound only** gives the same mix as an `.m4a`, for
-  phones where WhatsApp asks to import an audio file instead.
+**1. From WhatsApp Web, with the Stickify Companion extension (works for every account).**
+
+- The site builds the pair in the browser: the mix as mono Ogg Opus (48 kbit/s, stepping down for
+  long sounds), and the sticker as an animated WebP with `sound-sha256` in its metadata. A still
+  sticker becomes a two-frame animation, since WhatsApp sends sound stickers as animated ones.
+- **Open in WhatsApp Web** hands the pair to the extension, which opens WhatsApp Web and shows a
+  card there. **Send to this chat** or **Send to myself** uploads the sound and sends the sticker
+  with WhatsApp Web's own code. Nothing is sent without that click.
+- WhatsApp ships this feature switched off for most accounts (the settings
+  `sound_stickers_creation_enabled`, `…_consumption_enabled` and `…_audio_playing_enabled`). The
+  extension switches them on in that one tab; nothing changes on the account.
+- Once the sticker is in a chat, it can be added to Favorites on the phone and sent from there.
+- It needs a computer with Chrome, Edge or Brave. The extension is loaded by hand (it is not in
+  the Chrome Web Store): see [`extension/README.md`](extension/README.md). The site serves it at
+  `/stickify-companion.zip`, built from `extension/` before every `npm run dev` and
+  `npm run build`, with the deployment's own address added to the sites it talks to.
+- **It is unofficial.** It relies on parts of WhatsApp Web that are not offered to other software,
+  so a WhatsApp update can break it, and WhatsApp's terms don't allow unofficial tools. It sends
+  one sticker per click and never on its own, but anyone using it does so at their own risk.
+- Limits (WhatsApp's own): sticker and sound under 1 MB each, sound at most 30 seconds, no
+  channels, status updates or bot chats.
+
+**Why not on Vercel alone?** The send has to come from a signed-in WhatsApp client. A server could
+only do that by holding a visitor's whole WhatsApp session (an unofficial "linked device"), which
+is far riskier for the account, needs a permanent connection that Vercel functions don't offer,
+and would put every visitor's WhatsApp in the server's hands. WhatsApp's official Business API
+cannot send sound stickers at all.
+
+**2. With WhatsApp's own sticker maker, where it offers sound.**
+
+- **Make clip with sound** produces an H.264 + AAC MP4. In WhatsApp: sticker icon → Create → pick
+  the clip → audio button → keep the original audio. **Download sound only** gives the same mix as
+  an `.m4a`, for phones where WhatsApp asks to import an audio file instead.
+- This only works on accounts where WhatsApp shows the audio button. Without it the result is a
+  silent sticker.
 - WhatsApp uses about 5 seconds, so clips are capped there. A still image with sound becomes a
   clip as long as its sound (at most 10 seconds).
-- A pack sticker remembers its sound; the pack `.zip` includes it as `NN.m4a` next to `NN.webp`.
+
+Either way, the sticker file itself (`.webp`), `.wastickers` packs and the pack `.zip` stickers
+are **silent**: no sticker app can add the sound. A pack sticker remembers its sound; the pack
+`.zip` includes it as `NN.m4a` next to `NN.webp`.
 
 Sounds come from four places: the video's own audio track, the microphone (asked for only when
 Record is tapped; `Permissions-Policy` allows `microphone=(self)`), an audio file (MP3, M4A, WAV,
@@ -87,9 +126,11 @@ WhatsApp does not let a website install stickers. As researched in November 2026
    then in WhatsApp: sticker icon → Create → pick the clip. Clips up to about 5 seconds; WhatsApp
    re-compresses. The feature has been rolling out since mid-2025 and may not be on every phone.
 
-3. **As a sound sticker.** Add a sound in the editor, use "Make clip with sound", save it, then in
-   WhatsApp: sticker icon → Create → pick the clip → audio button → keep the original audio.
-   WhatsApp is still rolling this out, so the audio button may not be on every phone.
+3. **As a sound sticker.** On a computer, install the Stickify Companion extension, add a sound
+   in the editor, press "Open in WhatsApp Web" and send it from the card that appears there. See
+   [Sound stickers](#sound-stickers). On accounts where WhatsApp's sticker maker shows an audio
+   button, "Make clip with sound" works too: sticker icon → Create → pick the clip → audio button
+   → keep the original audio.
 
 Sending the `.webp` in a chat (WhatsApp Web, drag and drop, share sheet) does **not** work:
 WhatsApp converts it to a still photo.
@@ -107,7 +148,11 @@ npm run dev
 ```
 
 Open http://localhost:3000. Other scripts: `npm run build`, `npm run start`, `npm run lint`,
-`npm run typecheck`, `npm test` (unit tests for the sound and project code).
+`npm run typecheck`, `npm test` (unit tests for the sound, sticker metadata and project code), and
+`npm run extension` (rebuilds `public/stickify-companion.zip`; `dev` and `build` run it first).
+
+To try sound stickers locally, load the `extension/` folder itself in `chrome://extensions`
+(Developer mode → Load unpacked). It already talks to `http://localhost`.
 
 The microphone only works on `https://` pages and on `localhost`.
 
@@ -220,7 +265,25 @@ Sound stickers were checked in Chromium on desktop against the production build:
 - `npm test` covers the timeline rules, loudness and limiter maths, WAV encoding, the project
   reducer, audio file detection, Myinstants link parsing and the storage pruning rules.
 
-Not yet tested: recording from a real microphone, how the sound preview sounds (sync with the
+The extension route was checked in Edge with the extension loaded, against WhatsApp Web
+2.3000.1057720153, **signed out**:
+
+- The site detects the extension, builds the pair and hands it over; WhatsApp Web opens with the
+  card, the sticker preview and its sound.
+- The handed-over WebP is a valid animated WebP whose `sound-sha256` equals the SHA-256 of the
+  handed-over Ogg, and the Ogg is mono Opus that the browser decodes to the right length.
+- WhatsApp Web's own check for received stickers (`checkReceivedStickerBlob`) accepts the WebP and
+  reads that same hash from it, and its three sound-sticker switches report on in the tab.
+- The calls the extension makes match WhatsApp Web's own sticker send (`MediaPrep.sendToChat`
+  with `options.stickerAudio`), and every module it uses is present in that build.
+- Signed out, Send answers "not signed in"; a send request that doesn't follow a click is refused;
+  closing the card removes the waiting sticker.
+
+**Not tested: the send itself.** It needs a signed-in WhatsApp account, so uploading the sound,
+sending, the sound playing on the sender's and the receiver's phone, and adding the sticker to
+Favorites are all unverified. Chrome and Brave were not tried either (Edge only).
+
+Also not yet tested: recording from a real microphone, how the sound preview sounds (sync with the
 picture was only reasoned about, not listened to), the Myinstants search from Vercel's servers,
 and the AAC fallback encoder on a browser without a built-in one (Firefox). Also still untested:
 Safari and iPhone, real phones in general, importing the `.wastickers` file into the Sticker Maker

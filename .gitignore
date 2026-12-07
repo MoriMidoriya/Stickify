@@ -40,5 +40,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# built from extension/ by scripts/build-extension.mjs
+/public/stickify-companion.zip
+
 # local tooling
 .claude/
