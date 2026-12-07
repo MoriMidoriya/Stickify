@@ -1,4 +1,4 @@
-import { ChevronDown, Info, Package, Smartphone } from "lucide-react";
+import { ChevronDown, Info, Package, Smartphone, Volume2 } from "lucide-react";
 import type { ReactNode } from "react";
 
 /**
@@ -14,6 +14,14 @@ function Step({ number, children }: { number: number; children: ReactNode }) {
       </span>
       <span className="text-sm leading-6 text-fg">{children}</span>
     </li>
+  );
+}
+
+function SoundSite({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-accent underline">
+      {children}
+    </a>
   );
 }
 
@@ -58,12 +66,57 @@ export function HowToGuide() {
       </h2>
       <p className="mt-1 max-w-2xl text-sm text-muted">
         WhatsApp doesn&apos;t let a website install stickers for you, so the last step happens on
-        your phone. There are two ways to do it.
+        your phone. There are three ways to do it.
       </p>
 
       <div className="mt-4 space-y-3">
         <Route
           open
+          icon={<Volume2 className="size-5" aria-hidden />}
+          title="As a sound sticker"
+          summary="A sticker that plays your voice or a sound. Made in WhatsApp's own sticker maker."
+        >
+          <ol className="space-y-2.5">
+            <Step number={1}>
+              In the editor, open <strong>Sound</strong> and keep the clip&apos;s own sound,{" "}
+              <strong>record your voice</strong>, add an <strong>audio file</strong>, or{" "}
+              <strong>find a sound</strong>. Trim it, set where it starts and how loud it is, then
+              tap <strong>Create sticker</strong>.
+            </Step>
+            <Step number={2}>
+              Tap <strong>Make clip with sound</strong> and save it to your phone&apos;s gallery. On
+              iPhone choose Save or share, then <strong>Save Video</strong>.
+            </Step>
+            <Step number={3}>
+              In WhatsApp, open any chat, tap the sticker icon, then <strong>Create</strong>, and
+              pick the saved clip.
+            </Step>
+            <Step number={4}>
+              Tap the <strong>audio button</strong> at the top and keep the{" "}
+              <strong>original audio</strong>. If WhatsApp asks for a sound file instead, use{" "}
+              <strong>Download sound only</strong> in Stickify and import that file.
+            </Step>
+            <Step number={5}>
+              Send it. Tap the sticker in the chat and choose <strong>Add to Favorites</strong> to
+              keep it.
+            </Step>
+          </ol>
+          <p className="mt-3 text-xs leading-5 text-muted">
+            WhatsApp plays up to about 5 seconds of sound and is still rolling the feature out, so
+            the audio button may not be on your phone yet. Only WhatsApp&apos;s own sticker maker
+            can attach sound: the .webp file, sticker packs and sticker apps are silent for now.
+          </p>
+          <p className="mt-2 text-xs leading-5 text-muted">
+            Need a sound? Besides the Myinstants search in the editor, free sounds are at{" "}
+            <SoundSite href="https://pixabay.com/sound-effects/">Pixabay</SoundSite>,{" "}
+            <SoundSite href="https://mixkit.co/free-sound-effects/">Mixkit</SoundSite> and{" "}
+            <SoundSite href="https://freesound.org/">Freesound</SoundSite>. Download the file there,
+            then add it with <strong>Audio file</strong>. Check each sound&apos;s licence before
+            you share it.
+          </p>
+        </Route>
+
+        <Route
           icon={<Package className="size-5" aria-hidden />}
           title="As a pack, with the Sticker Maker app"
           summary="Best quality: your sticker is added exactly as made. Needs at least 3 stickers."
@@ -128,6 +181,11 @@ export function HowToGuide() {
             <li>
               Sending the .webp file in a chat does not make it a sticker. WhatsApp Web, WhatsApp
               Desktop and the phone&apos;s share sheet all turn it into an ordinary still photo.
+            </li>
+            <li>
+              Stickers you make are saved on this device under <strong>Recent stickers</strong>,
+              with their source, sound and settings, so you can reopen and change them. Nothing is
+              uploaded, and clearing the browser&apos;s site data removes them.
             </li>
             <li>
               Stickers must be exactly 512×512 pixels. Animated stickers can be up to 500 KB and 10

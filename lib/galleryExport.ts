@@ -11,9 +11,18 @@
  *    the file is just the artwork at its own aspect ratio.
  *  - No 500 KB limit. WhatsApp re-encodes whatever it is given; the clip is
  *    instead kept to the 5 seconds its sticker maker accepts.
+ *
+ * This is also how a sticker's sound reaches WhatsApp. Pack files can't carry
+ * audio, but WhatsApp's sticker maker can keep a video's own sound, so the MP4
+ * is written with the sticker's finished sound as its audio track. A still
+ * image with sound becomes a clip that shows the image for as long as the
+ * sound lasts.
  */
 
 import { MediaError, RetryableDecodeError, type LoadedMedia } from "@/lib/media/loadMedia";
+import { ensureAacEncoder } from "@/lib/sound/encode";
+import { trimMix } from "@/lib/sound/mix";
+import { STILL_SOUND_MAX_SECONDS } from "@/lib/sound/timeline";
 import { diffRect } from "@/lib/sticker/frameDiff";
 import {
   STICKER_SIZE,
@@ -30,6 +39,8 @@ const GIF_MAX_FPS = 12;
 const MIN_DELAY_MS = 20;
 /** How many frames may wait in the GIF encoder's queue before rendering pauses. */
 const MAX_QUEUED_FRAMES = 4;
+/** A still image shown as a video repeats the same frame this often. */
+const STILL_CLIP_FPS = 10;
 
 export type GalleryFormat = "mp4" | "gif";
 
@@ -39,8 +50,13 @@ export interface GalleryRequest {
   start: number;
   end: number;
   fps: number;
-  /** Ignored for still images, which always become a PNG. */
+  /** A still image becomes a PNG, unless it has sound and an MP4 is asked for. */
   format: GalleryFormat;
+  /**
+   * The sticker's finished sound. Only an MP4 can carry it; it is cut to the
+   * length of the clip.
+   */
+  sound?: AudioBuffer | null;
   signal?: AbortSignal;
   onProgress?: (fraction: number) => void;
 }
@@ -54,6 +70,8 @@ export interface GalleryFile {
   durationMs: number;
   /** True when the clip was longer than WhatsApp accepts and was cut short. */
   shortened: boolean;
+  /** True when the file carries the sticker's sound (checked after writing). */
+  hasSound: boolean;
 }
 
 /** Whether this browser has a video encoder at all (the codec is checked when exporting). */
@@ -165,6 +183,8 @@ type Mediabunny = typeof import("mediabunny");
 /** H.264 in MP4 through the browser's own video encoder (WebCodecs). */
 class Mp4Writer {
   private finalized = false;
+  /** Settles once the whole sound has been handed to the encoder. */
+  private soundWritten: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly output: InstanceType<Mediabunny["Output"]>,
@@ -172,13 +192,22 @@ class Mp4Writer {
     private readonly target: InstanceType<Mediabunny["BufferTarget"]>,
   ) {}
 
-  static async create(canvas: HTMLCanvasElement, fps: number): Promise<Mp4Writer> {
+  static async create(canvas: HTMLCanvasElement, fps: number, sound: AudioBuffer | null): Promise<Mp4Writer> {
     const mediabunny = await import("mediabunny");
     const supported = await mediabunny
       .canEncodeVideo("avc", { width: canvas.width, height: canvas.height })
       .catch(() => false);
     if (!supported) {
-      throw new MediaError("This browser can't create an MP4 here. Make the GIF instead.");
+      throw new MediaError(
+        sound
+          ? "This browser can't create a video here. Make the GIF and download the sound on its own instead."
+          : "This browser can't create an MP4 here. Make the GIF instead.",
+      );
+    }
+    if (sound && !(await ensureAacEncoder())) {
+      throw new MediaError(
+        "This browser can't put sound into a video. Download the sound on its own and add it in WhatsApp instead.",
+      );
     }
 
     const target = new mediabunny.BufferTarget();
@@ -189,12 +218,26 @@ class Mp4Writer {
     });
     const source = new mediabunny.CanvasSource(canvas, {
       codec: "avc",
-      bitrate: mediabunny.QUALITY_HIGH,
+      quality: new mediabunny.Quality("high"),
       keyFrameInterval: 1,
     });
     output.addVideoTrack(source, { frameRate: fps });
+
+    const audio = sound
+      ? new mediabunny.AudioBufferSource({ codec: "aac", quality: new mediabunny.Quality("high") })
+      : null;
+    // Tracks can only be added before the output starts.
+    if (audio) output.addAudioTrack(audio);
     await output.start();
-    return new Mp4Writer(output, source, target);
+
+    const writer = new Mp4Writer(output, source, target);
+    if (audio && sound) {
+      // Not awaited here: the muxer may hold the sound back until picture
+      // frames arrive, so it is written alongside them and awaited at the end.
+      writer.soundWritten = audio.add(sound).then(() => audio.close());
+      writer.soundWritten.catch(() => {});
+    }
+    return writer;
   }
 
   /** Encode whatever is on the canvas right now as the frame shown at the given time. */
@@ -203,6 +246,7 @@ class Mp4Writer {
   }
 
   async finish(): Promise<Blob> {
+    await this.soundWritten;
     await this.output.finalize();
     this.finalized = true;
     if (!this.target.buffer) throw new Error("The video encoder produced no data.");
@@ -227,6 +271,29 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 /**
+ * Reopen a finished MP4 and confirm it holds exactly one picture track and one
+ * sound track with something in it. A clip that silently lost its sound is the
+ * one failure nobody would notice until the sticker arrives mute.
+ */
+async function hasPictureAndSound(blob: Blob): Promise<boolean> {
+  const mediabunny = await import("mediabunny");
+  const input = new mediabunny.Input({
+    source: new mediabunny.BlobSource(blob),
+    formats: [mediabunny.MP4],
+  });
+  try {
+    const [video, audio] = await Promise.all([input.getVideoTracks(), input.getAudioTracks()]);
+    if (video.length !== 1 || audio.length !== 1) return false;
+    const [first, end] = await Promise.all([audio[0].getFirstTimestamp(), audio[0].computeDuration()]);
+    return end - first > 0.05;
+  } catch {
+    return false;
+  } finally {
+    input.dispose();
+  }
+}
+
+/**
  * Render the clip as a file for the phone gallery.
  *
  * @throws MediaError with a user-facing message when the format isn't supported.
@@ -236,14 +303,28 @@ export async function exportForGallery(request: GalleryRequest): Promise<Gallery
   const { media, style, signal } = request;
   const abortSignal = signal ?? new AbortController().signal;
   const isStill = media.kind === "still";
-  const format: GalleryFile["extension"] = isStill ? "png" : request.format;
+  // Only a video can carry sound.
+  const mix = request.format === "mp4" ? (request.sound ?? null) : null;
+  // A still image with sound: a video of that image, as long as the sound.
+  const stillClip = isStill && mix !== null;
+  const format: GalleryFile["extension"] = isStill && !stillClip ? "png" : request.format;
 
   const start = isStill ? 0 : request.start;
   const end = isStill ? 0 : Math.min(request.end, start + GALLERY_MAX_SECONDS);
   const shortened = !isStill && request.end - start > GALLERY_MAX_SECONDS + 0.01;
-  const rangeMs = Math.round((end - start) * 1000);
-  const fps = isStill ? 1 : format === "gif" ? Math.min(request.fps, GIF_MAX_FPS) : request.fps;
+  const rangeMs = stillClip
+    ? Math.round(Math.min(mix.duration, STILL_SOUND_MAX_SECONDS) * 1000)
+    : Math.round((end - start) * 1000);
+  const fps = stillClip
+    ? STILL_CLIP_FPS
+    : isStill
+      ? 1
+      : format === "gif"
+        ? Math.min(request.fps, GIF_MAX_FPS)
+        : request.fps;
   const frameGapMs = Math.round(1000 / fps);
+  // The sound never runs past the picture.
+  const sound = mix && rangeMs > 0 ? trimMix(mix, rangeMs / 1000) : null;
 
   for (let attempt = 0; ; attempt++) {
     const renderer = new StickerRenderer(undefined, false);
@@ -297,11 +378,23 @@ export async function exportForGallery(request: GalleryRequest): Promise<Gallery
           rect.height,
         );
 
+        if (stillClip) {
+          // The same picture, repeated for as long as the sound lasts.
+          mp4 = await Mp4Writer.create(out, fps, sound);
+          for (let timeMs = 0; timeMs < rangeMs; timeMs += frameGapMs) {
+            if (abortSignal.aborted) throw abortError();
+            await mp4.add(timeMs, Math.min(frameGapMs, rangeMs - timeMs));
+            frameCount += 1;
+            lastTimeMs = timeMs;
+            request.onProgress?.(Math.min(0.95, timeMs / rangeMs));
+          }
+          break;
+        }
         if (isStill) break;
         const timeMs = Math.round(frame.time * 1000);
 
         if (format === "mp4") {
-          mp4 ??= await Mp4Writer.create(out, fps);
+          mp4 ??= await Mp4Writer.create(out, fps, sound);
           await mp4.add(timeMs, frameGapMs);
           frameCount += 1;
           lastTimeMs = timeMs;
@@ -325,12 +418,17 @@ export async function exportForGallery(request: GalleryRequest): Promise<Gallery
       if (!rect) throw new Error("No frames could be read from this file.");
 
       let blob: Blob;
-      if (isStill) {
+      if (isStill && !stillClip) {
         blob = await canvasToPng(out);
         frameCount = 1;
       } else if (mp4) {
         blob = await mp4.finish();
         durationMs = Math.min(rangeMs, lastTimeMs + frameGapMs);
+        if (sound && !(await hasPictureAndSound(blob))) {
+          throw new MediaError(
+            "The clip came out without its sound, so it wasn't saved. Try again, or download the sound on its own and add it in WhatsApp.",
+          );
+        }
       } else if (gif && held) {
         // The last frame runs to the end of the trim.
         const delay = Math.max(MIN_DELAY_MS, snapToGifClock(rangeMs) - held.timeMs);
@@ -351,6 +449,7 @@ export async function exportForGallery(request: GalleryRequest): Promise<Gallery
         frameCount,
         durationMs,
         shortened,
+        hasSound: format === "mp4" && sound !== null,
       };
     } catch (error) {
       // The fast decoder failed; the source has switched to its fallback.

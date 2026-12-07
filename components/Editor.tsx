@@ -2,6 +2,9 @@
 
 import { Crop, Scan, Sparkles, X } from "lucide-react";
 import type { LoadedMedia } from "@/lib/media/loadMedia";
+import type { PictureSettings, StickerProject } from "@/lib/project/types";
+import { STILL_SOUND_MAX_SECONDS } from "@/lib/sound/timeline";
+import type { SoundClipOrigin, SoundCredit } from "@/lib/sound/types";
 import type { FitMode, StickerStyle } from "@/lib/sticker/render";
 import {
   DEFAULT_STICKER_SECONDS,
@@ -12,28 +15,34 @@ import {
 } from "@/lib/stickerConverter";
 import { formatSeconds } from "@/lib/client/files";
 import { ChatPreview } from "./ChatPreview";
+import { SoundPanel } from "./sound/SoundPanel";
+import { useSoundMix } from "./sound/useSoundMix";
+import { useVoiceRecorder } from "./sound/useVoiceRecorder";
 import { TrimSlider } from "./TrimSlider";
 import { Button, FieldLabel, ProgressBar, Segmented } from "./ui";
+import type { LayerPatch } from "./useStickerProject";
 
-export interface EditorSettings {
-  fit: FitMode;
-  start: number;
-  end: number;
-  fps: FpsOption;
-  topText: string;
-  bottomText: string;
-}
+/** The picture half of a sticker's settings. */
+export type EditorSettings = PictureSettings;
 
 interface EditorProps {
   media: LoadedMedia;
-  settings: EditorSettings;
+  project: StickerProject;
   /** Font used for captions; must already be loaded. */
   fontFamily: string;
   converting: boolean;
   /** True while another export is using the media: controls and preview pause. */
   locked?: boolean;
   progress: ConvertProgress | null;
-  onChange: (patch: Partial<EditorSettings>) => void;
+  /** True while an added sound is being opened. */
+  addingSound: boolean;
+  /** Whether Myinstants search is switched on for this site. */
+  libraryEnabled: boolean;
+  onChange: (patch: Partial<PictureSettings>) => void;
+  onLayer: (id: string, patch: LayerPatch) => void;
+  onRemoveLayer: (id: string) => void;
+  onEvenLoudness: (value: boolean) => void;
+  onAddSound: (blob: Blob, name: string, origin: SoundClipOrigin, credit?: SoundCredit) => Promise<boolean>;
   onConvert: () => void;
   onCancel: () => void;
 }
@@ -46,15 +55,22 @@ const captionInput =
 
 export function Editor({
   media,
-  settings,
+  project,
   fontFamily,
   converting,
   locked = false,
   progress,
+  addingSound,
+  libraryEnabled,
   onChange,
+  onLayer,
+  onRemoveLayer,
+  onEvenLoudness,
+  onAddSound,
   onConvert,
   onCancel,
 }: EditorProps) {
+  const settings = project.picture;
   const isAnimated = media.kind !== "still";
   const style: StickerStyle = {
     fit: settings.fit,
@@ -64,6 +80,15 @@ export function Editor({
   };
   const span = settings.end - settings.start;
   const disabled = converting || locked;
+
+  const sound = useSoundMix(media, project);
+  // A voice-over is recorded against one pass of the sticker; a still image has no length to match.
+  const recordSeconds = isAnimated ? Math.max(0.5, span) : STILL_SOUND_MAX_SECONDS;
+  const recorder = useVoiceRecorder({
+    maxSeconds: recordSeconds,
+    onStart: () => media.restartPreview(settings.start),
+    onFinish: (recording) => onAddSound(recording, "Voice recording", "recording"),
+  });
 
   return (
     <div className="grid gap-5 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] md:gap-7">
@@ -75,6 +100,8 @@ export function Editor({
           start={settings.start}
           end={settings.end}
           active={!disabled}
+          sound={sound.mix}
+          recording={recorder.active}
         />
         <p className="truncate px-1 text-xs text-muted" title={media.name}>
           {media.width}×{media.height}
@@ -123,7 +150,7 @@ export function Editor({
               minSpan={Math.min(MIN_TRIM_SECONDS, media.duration)}
               maxSpan={MAX_STICKER_SECONDS}
               comfortableSpan={DEFAULT_STICKER_SECONDS}
-              disabled={disabled}
+              disabled={disabled || recorder.active}
               onChange={(start, end) => onChange({ start, end })}
             />
             {span > DEFAULT_STICKER_SECONDS + 0.01 ? (
@@ -174,6 +201,20 @@ export function Editor({
           </div>
         </div>
 
+        <SoundPanel
+          project={project}
+          length={sound.length}
+          recordSeconds={recordSeconds}
+          disabled={disabled}
+          addingSound={addingSound}
+          libraryEnabled={libraryEnabled}
+          recorder={recorder}
+          onLayer={onLayer}
+          onRemoveLayer={onRemoveLayer}
+          onEvenLoudness={onEvenLoudness}
+          onAddSound={onAddSound}
+        />
+
         {converting ? (
           <div className="rounded-xl border border-line bg-surface-2/60 p-4" aria-live="polite">
             <div className="mb-2 flex items-center justify-between gap-3">
@@ -194,7 +235,7 @@ export function Editor({
             variant="primary"
             size="lg"
             className="w-full"
-            disabled={locked}
+            disabled={locked || recorder.active || addingSound}
             onClick={onConvert}
             icon={<Sparkles className="size-5" aria-hidden />}
           >

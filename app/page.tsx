@@ -33,18 +33,23 @@ export default function Home() {
           </h1>
           <p className="mt-3 max-w-2xl text-base text-muted">
             Paste a link from X, Tenor or GIPHY, or drop in a file. You get a 512×512 animated
-            sticker that fits WhatsApp&apos;s 500 KB limit, made right here in your browser.
+            sticker that fits WhatsApp&apos;s 500 KB limit, made right here in your browser. Add
+            your voice or a sound to send it as a sound sticker.
           </p>
         </div>
 
-        <StickerStudio />
+        {/* Only a yes/no reaches the browser; the token itself stays on the server. */}
+        <StickerStudio
+          telegramEnabled={Boolean(process.env.TELEGRAM_BOT_TOKEN)}
+          soundLibraryEnabled={process.env.STICKIFY_DISABLE_SOUND_LIBRARY !== "1"}
+        />
         <HowToGuide />
       </main>
 
       <footer className="border-t border-line">
         <div className="mx-auto w-full max-w-4xl px-4 py-6 text-xs leading-5 text-muted sm:px-6">
-          Stickify is an independent tool and is not affiliated with WhatsApp, X, Tenor or GIPHY.
-          Only make stickers from media you have the right to use.
+          Stickify is an independent tool and is not affiliated with WhatsApp, X, Tenor, GIPHY or
+          Myinstants. Only make stickers from media and sounds you have the right to use.
         </div>
       </footer>
     </>

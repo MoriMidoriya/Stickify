@@ -13,6 +13,7 @@ const STATUS: Record<ErrorCode, number> = {
   RATE_LIMITED: 429,
   UPSTREAM_ERROR: 502,
   TIMEOUT: 504,
+  NOT_CONFIGURED: 503,
 };
 
 /** An error that is safe to show to the user as-is. */

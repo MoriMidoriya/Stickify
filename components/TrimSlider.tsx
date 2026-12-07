@@ -2,6 +2,7 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { formatSeconds, formatTimecode } from "@/lib/client/files";
+import { Waveform } from "./sound/Waveform";
 import { cx } from "./ui";
 
 interface TrimSliderProps {
@@ -14,6 +15,10 @@ interface TrimSliderProps {
   /** Ranges longer than this get a gentle warning colour. */
   comfortableSpan: number;
   disabled?: boolean;
+  /** What is being trimmed, for screen readers: "Trim" gives "Trim start" and "Trim end". */
+  label?: string;
+  /** Drawn behind the handles instead of the plain bar: a sound's waveform. */
+  peaks?: Float32Array;
   onChange: (start: number, end: number) => void;
 }
 
@@ -39,9 +44,12 @@ export function TrimSlider({
   maxSpan,
   comfortableSpan,
   disabled,
+  label = "Trim",
+  peaks,
   onChange,
 }: TrimSliderProps) {
   const span = end - start;
+  const lower = label.toLowerCase();
 
   function moveStart(value: number) {
     const nextStart = Math.min(Math.max(0, value), duration - minSpan);
@@ -68,18 +76,35 @@ export function TrimSlider({
   return (
     <div>
       <div className="relative h-11">
-        <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 rounded-full bg-surface-2" />
-        <div
-          className={cx(
-            "absolute top-1/2 h-2 -translate-y-1/2 rounded-full",
-            span > comfortableSpan + 0.01 ? "bg-warn" : "bg-accent",
-          )}
-          style={{ left: position(start), right: `calc(100% - ${position(end)})` }}
-        />
+        {peaks ? (
+          // Inset by half a handle, so each handle's centre sits on the moment it selects.
+          <div
+            className="absolute inset-y-0 rounded-lg bg-surface-2"
+            style={{ left: THUMB / 2, right: THUMB / 2 }}
+          >
+            <Waveform
+              peaks={peaks}
+              from={duration > 0 ? start / duration : 0}
+              to={duration > 0 ? end / duration : 1}
+              disabled={disabled}
+            />
+          </div>
+        ) : (
+          <>
+            <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 rounded-full bg-surface-2" />
+            <div
+              className={cx(
+                "absolute top-1/2 h-2 -translate-y-1/2 rounded-full",
+                span > comfortableSpan + 0.01 ? "bg-warn" : "bg-accent",
+              )}
+              style={{ left: position(start), right: `calc(100% - ${position(end)})` }}
+            />
+          </>
+        )}
         <input
           type="range"
           className="trim-range"
-          aria-label="Trim start"
+          aria-label={`${label} start`}
           min={0}
           max={duration}
           step={STEP}
@@ -92,7 +117,7 @@ export function TrimSlider({
         <input
           type="range"
           className="trim-range"
-          aria-label="Trim end"
+          aria-label={`${label} end`}
           min={0}
           max={duration}
           step={STEP}
@@ -108,7 +133,7 @@ export function TrimSlider({
           <button
             type="button"
             className={nudgeButton}
-            aria-label="Move start earlier"
+            aria-label={`Move ${lower} start earlier`}
             disabled={disabled || start <= 0}
             onClick={() => moveStart(start - NUDGE)}
           >
@@ -118,7 +143,7 @@ export function TrimSlider({
           <button
             type="button"
             className={nudgeButton}
-            aria-label="Move start later"
+            aria-label={`Move ${lower} start later`}
             disabled={disabled}
             onClick={() => moveStart(start + NUDGE)}
           >
@@ -139,7 +164,7 @@ export function TrimSlider({
           <button
             type="button"
             className={nudgeButton}
-            aria-label="Move end earlier"
+            aria-label={`Move ${lower} end earlier`}
             disabled={disabled}
             onClick={() => moveEnd(end - NUDGE)}
           >
@@ -149,7 +174,7 @@ export function TrimSlider({
           <button
             type="button"
             className={nudgeButton}
-            aria-label="Move end later"
+            aria-label={`Move ${lower} end later`}
             disabled={disabled || end >= duration}
             onClick={() => moveEnd(end + NUDGE)}
           >

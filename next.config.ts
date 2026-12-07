@@ -9,7 +9,8 @@ const securityHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   // Some media hosts (X's video CDN) reject requests that carry a foreign Referer.
   { key: "Referrer-Policy", value: "no-referrer" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  // The microphone is for recording a sticker's voice; it is only asked for when Record is tapped.
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" },
   {
     key: "Content-Security-Policy",
     value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",

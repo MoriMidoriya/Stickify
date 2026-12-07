@@ -193,3 +193,16 @@ export function muxAnimatedWebP(
 export function containerOverhead(frameCount: number): number {
   return 12 + 18 + 14 + frameCount * 24;
 }
+
+/**
+ * Wrap a still 512x512 WebP as a two-frame animation that never visibly moves.
+ *
+ * WhatsApp refuses packs that mix still and animated stickers. Presenting a
+ * still as an animation (the same picture twice) lets it sit in an animated
+ * pack; the result must still fit the 500 KB animated limit, which two copies
+ * of a still under 100 KB always do.
+ */
+export function stillToAnimatedWebP(still: Uint8Array, size: number): Uint8Array {
+  const frame = { webp: still, x: 0, y: 0, width: size, height: size, duration: 1000 };
+  return muxAnimatedWebP([frame, frame], size, size);
+}

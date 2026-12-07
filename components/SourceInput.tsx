@@ -13,14 +13,16 @@ export interface SampleLink {
 interface SourceInputProps {
   busy: boolean;
   samples: SampleLink[];
+  /** Whether Telegram sticker set links work on this site (it needs a bot token). */
+  telegramEnabled: boolean;
   onUrl: (url: string) => void;
   onFile: (file: File) => void;
 }
 
 const ACCEPTED_FILES =
-  "image/gif,image/webp,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,.gif,.webp,.png,.jpg,.jpeg,.mp4,.m4v,.webm,.mov";
+  "image/gif,image/webp,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,.gif,.webp,.png,.jpg,.jpeg,.mp4,.m4v,.webm,.mov,.tgs";
 
-export function SourceInput({ busy, samples, onUrl, onFile }: SourceInputProps) {
+export function SourceInput({ busy, samples, telegramEnabled, onUrl, onFile }: SourceInputProps) {
   const [value, setValue] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -81,7 +83,11 @@ export function SourceInput({ busy, samples, onUrl, onFile }: SourceInputProps) 
             spellCheck={false}
             value={value}
             onChange={(event) => setValue(event.target.value)}
-            placeholder="Paste an X, Tenor or GIPHY link"
+            placeholder={
+              telegramEnabled
+                ? "Paste an X, Tenor, GIPHY or Telegram link"
+                : "Paste an X, Tenor or GIPHY link"
+            }
             disabled={busy}
             className="h-12 w-full rounded-xl border border-line bg-surface pl-4 pr-24 text-base text-fg placeholder:text-muted disabled:opacity-60"
           />
@@ -144,7 +150,7 @@ export function SourceInput({ busy, samples, onUrl, onFile }: SourceInputProps) 
       >
         <Upload className="size-5 text-muted" aria-hidden />
         <p className="text-sm text-muted">
-          Drop a GIF, video or image here, or{" "}
+          Drop a GIF, video, image or Telegram sticker file here, or{" "}
           <button
             type="button"
             disabled={busy}

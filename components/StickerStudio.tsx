@@ -1,37 +1,42 @@
 "use client";
 
-import { Film, ImageIcon, X } from "lucide-react";
+import { Film, FolderOpen, ImageIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UserError, downloadMedia, resolveLink } from "@/lib/client/api";
 import { nameFromUrl, slugify } from "@/lib/client/files";
+import { downloadSound, lookupSound } from "@/lib/client/sounds";
+import { fetchTelegramSet, parseTelegramSetLink } from "@/lib/client/telegram";
+import { storeToken } from "@/lib/client/whatsappBot";
 import { exportForGallery, type GalleryFormat } from "@/lib/galleryExport";
 import { MediaError, loadMedia, type LoadedMedia } from "@/lib/media/loadMedia";
-import {
-  DEFAULT_PACK_META,
-  PACK_MAX,
-  addToPack,
-  clearPack,
-  loadPack,
-  removeFromPack,
-  savePackMeta,
-  type PackMeta,
-  type PackSticker,
-} from "@/lib/pack/store";
-import type { ResolvedItem } from "@/lib/shared/types";
+import { isAudioFile } from "@/lib/media/sniff";
+import { PACK_MAX } from "@/lib/pack/store";
+import { rebuildProject } from "@/lib/project/restore";
+import type { LoadedProject } from "@/lib/project/store";
+import type { PictureSettings, StickerProject } from "@/lib/project/types";
+import { LIBRARY_NAME, parseLibraryLink } from "@/lib/shared/sounds";
+import type { ResolvedItem, TelegramSetSuccess } from "@/lib/shared/types";
+import { renderProjectMix } from "@/lib/sound/clip";
+import { encodeSoundFile } from "@/lib/sound/encode";
+import { SoundError } from "@/lib/sound/source";
 import { killEncoderPool } from "@/lib/sticker/encoderPool";
 import {
-  DEFAULT_STICKER_SECONDS,
   StickerTooLargeError,
   convertToSticker,
   type ConvertProgress,
   type StickerResult,
 } from "@/lib/stickerConverter";
-import { Editor, type EditorSettings } from "./Editor";
-import { PackTray, type PackEntry } from "./PackTray";
-import { ResultCard, type GalleryState } from "./ResultCard";
+import { Editor } from "./Editor";
+import { PackTray } from "./PackTray";
+import { RecentStickers } from "./RecentStickers";
+import { ResultCard, type GalleryState, type PackLink } from "./ResultCard";
 import { SourceInput, type SampleLink } from "./SourceInput";
+import { TelegramSetImporter } from "./TelegramSetImporter";
 import { Button, Card, ProgressBar, cx } from "./ui";
+import { usePack } from "./usePack";
+import { useProjects } from "./useProjects";
+import { useStickerProject } from "./useStickerProject";
 
 /** Used for captions until the bundled caption font has loaded. */
 const FALLBACK_CAPTION_FONT = 'Impact, "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
@@ -44,14 +49,8 @@ const SAMPLES: SampleLink[] = [
   { label: "GIPHY sticker", url: "https://giphy.com/stickers/3oKIPnyeAQ97VB0p0I" },
 ];
 
-const INITIAL_SETTINGS: EditorSettings = {
-  fit: "fit",
-  start: 0,
-  end: 0,
-  fps: 15,
-  topText: "",
-  bottomText: "",
-};
+const SOURCE_FILES =
+  "image/gif,image/webp,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,.gif,.webp,.png,.jpg,.jpeg,.mp4,.m4v,.webm,.mov,.tgs";
 
 interface LoadState {
   message: string;
@@ -63,12 +62,15 @@ interface ResultState {
   sticker: StickerResult;
   url: string;
   name: string;
-  /** Identifies the media and settings this sticker was made from. */
-  madeFrom: string;
+  /** Identify the picture and the sound this result was made from. */
+  pictureKey: string;
+  soundKey: string;
   /** The exact settings used, so the gallery export matches the sticker. */
-  settings: EditorSettings;
+  settings: PictureSettings;
   fontFamily: string;
-  /** Id of the pack entry created from this sticker, once added. */
+  /** The sticker's finished sound, or null for a silent sticker. */
+  sound: AudioBuffer | null;
+  /** Id of the pack entry holding this exact sticker, once added. */
   packId: string | null;
 }
 
@@ -77,15 +79,11 @@ function isAbort(error: unknown): boolean {
 }
 
 function messageFor(error: unknown): string {
-  if (error instanceof UserError || error instanceof MediaError) return error.message;
+  if (error instanceof UserError || error instanceof MediaError || error instanceof SoundError) {
+    return error.message;
+  }
   console.error(error);
   return "Something went wrong. Please try again.";
-}
-
-function newId(): string {
-  return typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function scrollIntoView(element: HTMLElement | null): void {
@@ -94,35 +92,68 @@ function scrollIntoView(element: HTMLElement | null): void {
   element.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
 }
 
-export function StickerStudio() {
+function withoutExtension(name: string): string {
+  return name.replace(/\.[a-z0-9]{2,5}$/i, "") || name;
+}
+
+/** A well-known animated set, offered as a sample when Telegram import is switched on. */
+const TELEGRAM_SAMPLE: SampleLink = { label: "Telegram set", url: "https://t.me/addstickers/HotCherry" };
+
+interface StickerStudioProps {
+  /** Whether the server has a Telegram bot token, i.e. sticker set links will work. */
+  telegramEnabled: boolean;
+  /** Whether searching Myinstants from this site is switched on. */
+  soundLibraryEnabled: boolean;
+}
+
+export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerStudioProps) {
   const [load, setLoad] = useState<LoadState | null>(null);
   const [media, setMedia] = useState<LoadedMedia | null>(null);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [choices, setChoices] = useState<ResolvedItem[]>([]);
   const [choiceIndex, setChoiceIndex] = useState(0);
   const [choiceLabel, setChoiceLabel] = useState<string | undefined>(undefined);
-  const [settings, setSettings] = useState<EditorSettings>(INITIAL_SETTINGS);
   const [converting, setConverting] = useState(false);
   const [progress, setProgress] = useState<ConvertProgress | null>(null);
   const [result, setResult] = useState<ResultState | null>(null);
-  const [pack, setPack] = useState<PackEntry[]>([]);
-  const [packMeta, setPackMeta] = useState<PackMeta>(DEFAULT_PACK_META);
   const [captionFont, setCaptionFont] = useState(FALLBACK_CAPTION_FONT);
   const [gallery, setGallery] = useState<GalleryState>({ status: "idle" });
+  const [telegramSet, setTelegramSet] = useState<TelegramSetSuccess | null>(null);
+  /** True while a Telegram set is being converted in bulk. */
+  const [batchRunning, setBatchRunning] = useState(false);
+  /** The saved project behind the open sticker, once it has one. */
+  const [projectId, setProjectId] = useState<string | null>(null);
+  /** A saved sticker whose source file was too large to keep and must be picked again. */
+  const [needsSource, setNeedsSource] = useState<LoadedProject | null>(null);
+
+  const studio = useStickerProject();
+  const { project } = studio;
+  const pack = usePack();
+  const projects = useProjects(pack.entries.flatMap((entry) => entry.sticker.projectId ?? []));
 
   const loadAbort = useRef<AbortController | null>(null);
   const convertAbort = useRef<AbortController | null>(null);
   const galleryAbort = useRef<AbortController | null>(null);
   const mediaRef = useRef<LoadedMedia | null>(null);
   const resultUrlRef = useRef<string | null>(null);
-  const packRef = useRef<PackEntry[]>([]);
-  const storageWarned = useRef(false);
   const editorRef = useRef<HTMLElement>(null);
   const resultRef = useRef<HTMLElement>(null);
+  const telegramRef = useRef<HTMLElement>(null);
+  const sourceInput = useRef<HTMLInputElement>(null);
+  /** Set while restoring the last sticker after a reload, which shouldn't scroll the page. */
+  const quietOpen = useRef(false);
 
   const exporting = gallery.status === "working";
-  const busy = load !== null || converting || exporting;
-  const madeFrom = JSON.stringify([mediaVersion, settings]);
+  // The frame encoder is shared, so only one of these may run at a time.
+  const engineBusy = converting || exporting || batchRunning;
+  const busy = load !== null || engineBusy;
+  // A sound-only change must not make the picture look out of date, and the other way round.
+  const pictureKey = JSON.stringify([mediaVersion, project.picture]);
+  const soundKey = JSON.stringify([
+    mediaVersion,
+    project.animated ? [project.picture.start, project.picture.end] : null,
+    project.sound,
+  ]);
 
   /* ----------------------------------------------------------- loading */
 
@@ -153,9 +184,12 @@ export function StickerStudio() {
     resetGallery();
   }
 
-  async function openBlob(blob: Blob, name: string, controller: AbortController) {
+  /** Open a file in the editor: a new one, or (with `saved`) the source of a saved sticker. */
+  async function openBlob(blob: Blob, name: string, controller: AbortController, saved?: LoadedProject) {
     setLoad({ message: "Opening…", fraction: null });
     const next = await loadMedia(blob, name);
+    let restored: StickerProject | null = null;
+    if (saved && !controller.signal.aborted) restored = await rebuildProject(saved, next);
     if (controller.signal.aborted) {
       next.dispose();
       return;
@@ -164,13 +198,15 @@ export function StickerStudio() {
     mediaRef.current = next;
     setMedia(next);
     setMediaVersion((version) => version + 1);
-    setSettings((previous) => ({
-      ...previous,
-      start: 0,
-      end: Math.min(next.duration, DEFAULT_STICKER_SECONDS),
-      topText: "",
-      bottomText: "",
-    }));
+    if (saved && restored) {
+      studio.restore(restored);
+      projects.adopt(saved.record.id);
+      setProjectId(saved.record.id);
+    } else {
+      studio.open(next);
+      setProjectId(projects.begin(next, blob));
+    }
+    setNeedsSource(null);
     clearResult();
   }
 
@@ -185,8 +221,32 @@ export function StickerStudio() {
   }
 
   async function handleUrl(input: string) {
-    if (converting || exporting) return;
+    if (engineBusy) return;
+
+    // A link to a sound on Myinstants is added to the open sticker, not opened as one.
+    const soundSlug = parseLibraryLink(input);
+    if (soundSlug) {
+      await addSoundFromLink(soundSlug);
+      return;
+    }
+
     const controller = beginLoad();
+
+    // A Telegram sticker set is a whole collection, handled by its own picker.
+    const telegramName = parseTelegramSetLink(input);
+    if (telegramName) {
+      setLoad({ message: "Opening the Telegram set…", fraction: null });
+      try {
+        const set = await fetchTelegramSet(telegramName, controller.signal);
+        if (!controller.signal.aborted) setTelegramSet(set);
+      } catch (error) {
+        if (!isAbort(error) && !controller.signal.aborted) toast.error(messageFor(error));
+      } finally {
+        finishLoad(controller);
+      }
+      return;
+    }
+
     setLoad({ message: "Finding the media…", fraction: null });
     try {
       const resolved = await resolveLink(input, controller.signal);
@@ -205,7 +265,7 @@ export function StickerStudio() {
   }
 
   async function handleChoice(index: number) {
-    if (converting || exporting || index === choiceIndex) return;
+    if (engineBusy || index === choiceIndex) return;
     const controller = beginLoad();
     try {
       setChoiceIndex(index);
@@ -217,12 +277,21 @@ export function StickerStudio() {
     }
   }
 
-  async function handleFile(file: File) {
-    if (converting || exporting) return;
+  async function handleFile(file: Blob, name?: string) {
+    if (engineBusy) return;
+    const fileName = name ?? (file instanceof File ? file.name : "sticker");
+
+    // A dropped or pasted audio file becomes the sticker's sound.
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (isAudioFile(head, file.type, fileName)) {
+      await addSoundFromFile(file, fileName);
+      return;
+    }
+
     const controller = beginLoad();
     setChoices([]);
     try {
-      await openBlob(file, file.name, controller);
+      await openBlob(file, fileName, controller);
     } catch (error) {
       if (!isAbort(error) && !controller.signal.aborted) toast.error(messageFor(error));
     } finally {
@@ -236,50 +305,170 @@ export function StickerStudio() {
     setLoad(null);
   }
 
+  /* ------------------------------------------------------------- sound */
+
+  async function addSoundFromFile(file: Blob, fileName: string) {
+    if (!mediaRef.current) {
+      toast.info("That's a sound file. Open a GIF, video or image first, then add the sound to it.");
+      return;
+    }
+    if (await studio.addSound(file, withoutExtension(fileName), "file")) {
+      toast.success("Sound added to the sticker.");
+      scrollIntoView(editorRef.current);
+    }
+  }
+
+  async function addSoundFromLink(slug: string) {
+    if (!mediaRef.current) {
+      toast.info(`That's a ${LIBRARY_NAME} sound. Open a GIF, video or image first, then paste the link again.`);
+      return;
+    }
+    if (!soundLibraryEnabled) {
+      toast.info(
+        `Adding ${LIBRARY_NAME} sounds by link is switched off on this site. Download the MP3 there and add it with Audio file.`,
+      );
+      return;
+    }
+    const pending = toast.loading("Getting the sound…");
+    try {
+      const item = await lookupSound(slug);
+      const blob = await downloadSound(item);
+      const added = await studio.addSound(blob, item.name, "library", {
+        provider: "myinstants",
+        name: item.name,
+        pageUrl: item.pageUrl,
+      });
+      if (added) {
+        toast.success(`Added “${item.name}” to the sticker.`, { id: pending });
+        scrollIntoView(editorRef.current);
+      } else {
+        toast.dismiss(pending);
+      }
+    } catch (error) {
+      toast.error(messageFor(error), { id: pending });
+    }
+  }
+
+  /* ---------------------------------------------------- saved stickers */
+
+  /** Reopen a saved sticker with its source, settings and added sound. */
+  async function reopenProject(id: string, quiet = false) {
+    if (engineBusy) return;
+    const controller = beginLoad();
+    setLoad({ message: "Opening your sticker…", fraction: null });
+    try {
+      const saved = await projects.load(id);
+      if (controller.signal.aborted) return;
+      if (!saved) {
+        if (!quiet) toast.error("That sticker is no longer saved on this device.");
+        return;
+      }
+      if (!saved.source) {
+        // After a reload nobody asked for it, so don't nag about a missing file.
+        if (!quiet) setNeedsSource(saved);
+        return;
+      }
+      setChoices([]);
+      quietOpen.current = quiet;
+      await openBlob(saved.source, saved.record.source.name, controller, saved);
+    } catch (error) {
+      quietOpen.current = false;
+      if (!quiet && !isAbort(error) && !controller.signal.aborted) toast.error(messageFor(error));
+    } finally {
+      finishLoad(controller);
+    }
+  }
+
+  /** The user picked the original file of a saved sticker whose source wasn't kept. */
+  async function supplySource(file: File) {
+    const saved = needsSource;
+    if (!saved || engineBusy) return;
+    const controller = beginLoad();
+    setChoices([]);
+    try {
+      await openBlob(file, file.name, controller, saved);
+    } catch (error) {
+      if (!isAbort(error) && !controller.signal.aborted) toast.error(messageFor(error));
+    } finally {
+      finishLoad(controller);
+    }
+  }
+
+  function deleteProject(id: string) {
+    if (id === projectId) setProjectId(null);
+    if (needsSource?.record.id === id) setNeedsSource(null);
+    void projects.remove(id);
+  }
+
   /* -------------------------------------------------------- converting */
 
   async function convert() {
     const current = mediaRef.current;
-    if (!current || converting || exporting) return;
+    if (!current || engineBusy) return;
 
     const controller = new AbortController();
     convertAbort.current = controller;
-    const snapshot = madeFrom;
-    const usedSettings = settings;
+    const used = project;
     const usedFont = captionFont;
+    const keys = { pictureKey, soundKey };
+    const savedAs = projectId;
+    // Only the sound changed: keep the picture that was already made.
+    const kept = result && result.pictureKey === pictureKey ? result : null;
     setConverting(true);
-    setProgress({ fraction: 0, message: "Starting…" });
+    setProgress({ fraction: kept ? 0.5 : 0, message: kept ? "Mixing the sound…" : "Starting…" });
 
     try {
-      const sticker = await convertToSticker({
-        media: current,
-        style: {
-          fit: settings.fit,
-          topText: settings.topText,
-          bottomText: settings.bottomText,
-          fontFamily: captionFont,
-        },
-        start: settings.start,
-        end: settings.end,
-        fps: settings.fps,
-        signal: controller.signal,
-        onProgress: setProgress,
-      });
+      const sticker =
+        kept?.sticker ??
+        (await convertToSticker({
+          media: current,
+          style: {
+            fit: used.picture.fit,
+            topText: used.picture.topText,
+            bottomText: used.picture.bottomText,
+            fontFamily: usedFont,
+          },
+          start: used.picture.start,
+          end: used.picture.end,
+          fps: used.picture.fps,
+          signal: controller.signal,
+          onProgress: setProgress,
+        }));
       if (controller.signal.aborted) return;
 
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
-      const url = URL.createObjectURL(sticker.blob);
-      resultUrlRef.current = url;
+      let sound: AudioBuffer | null = null;
+      try {
+        sound = await renderProjectMix({
+          media: current,
+          start: used.picture.start,
+          end: used.picture.end,
+          sound: used.sound,
+          clips: used.clips,
+        });
+      } catch (error) {
+        console.error(error);
+        toast.error("The sticker was made, but its sound couldn't be mixed. Try adding the sound again.");
+      }
+      if (controller.signal.aborted) return;
+
+      let url = kept?.url;
+      if (!url) {
+        if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+        url = URL.createObjectURL(sticker.blob);
+        resultUrlRef.current = url;
+      }
       setResult({
         sticker,
         url,
         name: slugify(current.name),
-        madeFrom: snapshot,
-        settings: usedSettings,
+        ...keys,
+        settings: used.picture,
         fontFamily: usedFont,
+        sound,
         packId: null,
       });
       resetGallery();
+      if (savedAs) projects.finish(savedAs, used, sticker.blob, sound !== null);
     } catch (error) {
       if (controller.signal.aborted || isAbort(error)) return;
       if (error instanceof StickerTooLargeError) {
@@ -307,7 +496,7 @@ export function StickerStudio() {
 
   async function makeGalleryFile(format: GalleryFormat) {
     const current = mediaRef.current;
-    if (!current || !result || converting || exporting) return;
+    if (!current || !result || engineBusy) return;
 
     const controller = new AbortController();
     galleryAbort.current = controller;
@@ -328,6 +517,7 @@ export function StickerStudio() {
         end: used.end,
         fps: used.fps,
         format,
+        sound: result.sound,
         signal: controller.signal,
         onProgress: (fraction) => {
           if (!controller.signal.aborted) setGallery({ status: "working", format, fraction });
@@ -338,7 +528,7 @@ export function StickerStudio() {
     } catch (error) {
       if (controller.signal.aborted || isAbort(error)) return;
       setGallery(previous.status === "ready" ? previous : { status: "idle" });
-      toast.error(messageFor(error));
+      toast.error(messageFor(error), { duration: 9000 });
     } finally {
       if (galleryAbort.current === controller) galleryAbort.current = null;
     }
@@ -346,88 +536,51 @@ export function StickerStudio() {
 
   /* -------------------------------------------------------------- pack */
 
-  function persist(work: Promise<void>) {
-    work.catch(() => {
-      if (storageWarned.current) return;
-      storageWarned.current = true;
-      toast.warning("This browser couldn't save the pack. It will be lost when you close the tab.");
-    });
-  }
-
-  function updatePack(next: PackEntry[]) {
-    packRef.current = next;
-    setPack(next);
-  }
+  /** The pack sticker made from the open project, if there is one. */
+  const packEntry = projectId
+    ? pack.entries.find((entry) => entry.sticker.projectId === projectId)
+    : undefined;
+  const packLink: PackLink =
+    result?.packId && pack.entries.some((entry) => entry.sticker.id === result.packId)
+      ? "current"
+      : packEntry
+        ? "outdated"
+        : "none";
 
   async function addResultToPack() {
-    if (!result || pack.length >= PACK_MAX) return;
-    const { sticker: made } = result;
-    const record: PackSticker = {
-      id: newId(),
-      name: result.name,
-      animated: made.animated,
-      size: made.size,
-      createdAt: Date.now(),
-      webp: await made.blob.arrayBuffer(),
-      tray: await made.trayIcon.arrayBuffer(),
-    };
-    const next = [...packRef.current, { sticker: record, url: URL.createObjectURL(made.blob) }];
-    updatePack(next);
-    setResult((current) => (current === result ? { ...current, packId: record.id } : current));
-    persist(addToPack(record, next.map((entry) => entry.sticker.id)));
+    if (!result) return;
+    // The sound is kept with the pack sticker; a failure here only means the sticker goes in silent.
+    const sound = result.sound ? await encodeSoundFile(result.sound).catch(() => null) : null;
+    const extra = { projectId: projectId ?? undefined, sound };
+
+    if (packEntry && (await pack.replace(packEntry.sticker.id, result.sticker, result.name, extra))) {
+      const id = packEntry.sticker.id;
+      setResult((current) => (current === result ? { ...current, packId: id } : current));
+      toast.success("Updated in your pack.");
+      return;
+    }
+    const id = await pack.add(result.sticker, result.name, undefined, extra);
+    if (id === null) {
+      toast.info(`The pack is full. WhatsApp packs hold ${PACK_MAX} stickers.`);
+      return;
+    }
+    setResult((current) => (current === result ? { ...current, packId: id } : current));
     toast.success("Added to your pack.");
-  }
-
-  function removePackEntry(id: string) {
-    const removed = packRef.current.find((entry) => entry.sticker.id === id);
-    if (!removed) return;
-    URL.revokeObjectURL(removed.url);
-    const next = packRef.current.filter((entry) => entry.sticker.id !== id);
-    updatePack(next);
-    persist(removeFromPack(id, next.map((entry) => entry.sticker.id)));
-  }
-
-  function clearPackEntries() {
-    const ids = packRef.current.map((entry) => entry.sticker.id);
-    packRef.current.forEach((entry) => URL.revokeObjectURL(entry.url));
-    updatePack([]);
-    persist(clearPack(ids));
-  }
-
-  function changePackMeta(next: PackMeta) {
-    setPackMeta(next);
-    persist(savePackMeta(next));
   }
 
   /* ----------------------------------------------------------- effects */
 
-  // Always-current handlers for listeners registered once.
-  const handlers = useRef({ handleUrl, handleFile });
+  // Always-current handlers for listeners and timers registered once.
+  const handlers = useRef({ handleUrl, handleFile, reopenProject, autosave: projects.autosave, lastOpen: projects.lastOpen });
   useEffect(() => {
-    handlers.current = { handleUrl, handleFile };
-  });
-
-  // Restore the saved pack.
-  useEffect(() => {
-    let cancelled = false;
-    loadPack()
-      .then(({ stickers, meta }) => {
-        if (cancelled) return;
-        const entries = stickers.map((sticker) => ({
-          sticker,
-          url: URL.createObjectURL(new Blob([sticker.webp], { type: "image/webp" })),
-        }));
-        packRef.current = entries;
-        setPack(entries);
-        setPackMeta(meta);
-      })
-      .catch(() => {
-        // Storage is unavailable (for example in private browsing): start with an empty tray.
-      });
-    return () => {
-      cancelled = true;
+    handlers.current = {
+      handleUrl,
+      handleFile,
+      reopenProject,
+      autosave: projects.autosave,
+      lastOpen: projects.lastOpen,
     };
-  }, []);
+  });
 
   // Load the caption font so canvas text can use it.
   useEffect(() => {
@@ -448,8 +601,33 @@ export function StickerStudio() {
   // Accept a link passed as ?url=... (bookmarklets, share targets), and pasted links or files.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+
+    // Returning from WhatsApp through the connect link: keep the token, drop it from the URL.
+    const whatsappToken = params.get("wa");
+    if (whatsappToken) {
+      if (storeToken(whatsappToken)) {
+        toast.success("WhatsApp connected for 24 hours. Send your stickers from here.", { duration: 8000 });
+      } else {
+        toast.error("That WhatsApp link has expired. Message the Stickify number again for a new one.");
+      }
+      // Remove only the token, so a shared link in the same URL still loads.
+      params.delete("wa");
+      const rest = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : ""));
+    }
+
+    let cancelled = false;
     const shared = params.get("url") ?? params.get("text");
-    if (shared) void handlers.current.handleUrl(shared);
+    if (shared) {
+      void handlers.current.handleUrl(shared);
+    } else {
+      // Nothing was shared: pick up the sticker that was open before the reload.
+      void handlers.current.lastOpen().then((id) => {
+        if (id && !cancelled && !mediaRef.current && !loadAbort.current) {
+          void handlers.current.reopenProject(id, true);
+        }
+      });
+    }
 
     const onPaste = (event: ClipboardEvent) => {
       const file = event.clipboardData?.files?.[0];
@@ -463,13 +641,16 @@ export function StickerStudio() {
         return;
       }
       const text = event.clipboardData?.getData("text/plain").trim();
-      if (text && /^https?:\/\//i.test(text)) {
+      if (text && /^(https?|tg):\/\//i.test(text)) {
         event.preventDefault();
         void handlers.current.handleUrl(text);
       }
     };
     document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("paste", onPaste);
+    };
   }, []);
 
   // Release everything when leaving the page.
@@ -481,12 +662,23 @@ export function StickerStudio() {
       mediaRef.current?.dispose();
       mediaRef.current = null;
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
-      packRef.current.forEach((entry) => URL.revokeObjectURL(entry.url));
     };
   }, []);
 
+  // Save the settings shortly after each change, so a reload restores the open sticker.
   useEffect(() => {
-    if (mediaVersion > 0) scrollIntoView(editorRef.current);
+    if (!projectId) return;
+    const timer = setTimeout(() => handlers.current.autosave(projectId, project), 500);
+    return () => clearTimeout(timer);
+  }, [projectId, project]);
+
+  useEffect(() => {
+    if (mediaVersion === 0) return;
+    if (quietOpen.current) {
+      quietOpen.current = false;
+      return;
+    }
+    scrollIntoView(editorRef.current);
   }, [mediaVersion]);
 
   const resultUrl = result?.url;
@@ -494,14 +686,24 @@ export function StickerStudio() {
     if (resultUrl) scrollIntoView(resultRef.current);
   }, [resultUrl]);
 
+  useEffect(() => {
+    if (telegramSet) scrollIntoView(telegramRef.current);
+  }, [telegramSet]);
+
   /* ------------------------------------------------------------ render */
 
-  const inPack = !!result?.packId && pack.some((entry) => entry.sticker.id === result.packId);
+  const editable = new Set(projects.recent.map((entry) => entry.record.id));
 
   return (
     <div className="space-y-5">
       <Card className="p-4 sm:p-6">
-        <SourceInput busy={busy} samples={SAMPLES} onUrl={handleUrl} onFile={handleFile} />
+        <SourceInput
+          busy={busy}
+          samples={telegramEnabled ? [...SAMPLES, TELEGRAM_SAMPLE] : SAMPLES}
+          telegramEnabled={telegramEnabled}
+          onUrl={handleUrl}
+          onFile={handleFile}
+        />
         {load ? (
           <div className="mt-4 rounded-xl border border-line bg-surface-2/60 p-3" aria-live="polite">
             <div className="mb-2 flex items-center justify-between gap-3">
@@ -513,7 +715,65 @@ export function StickerStudio() {
             <ProgressBar fraction={load.fraction} label={load.message} />
           </div>
         ) : null}
+
+        {needsSource && !load ? (
+          <div className="mt-4 rounded-xl border border-line bg-warn-soft p-3">
+            <p className="text-sm font-medium text-fg">
+              Choose the original file to keep editing “{needsSource.record.name}”
+            </p>
+            <p className="mt-1 text-xs leading-5 text-muted">
+              Its settings and sound are saved, but the file itself ({needsSource.record.source.name}) was
+              too large to keep on this device.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => sourceInput.current?.click()}
+                icon={<FolderOpen className="size-4" aria-hidden />}
+              >
+                Choose the file
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setNeedsSource(null)}>
+                Not now
+              </Button>
+            </div>
+            <input
+              ref={sourceInput}
+              type="file"
+              accept={SOURCE_FILES}
+              className="sr-only"
+              tabIndex={-1}
+              aria-label="Choose the original file of this sticker"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void supplySource(file);
+                event.target.value = "";
+              }}
+            />
+          </div>
+        ) : null}
       </Card>
+
+      {telegramSet ? (
+        <section ref={telegramRef} aria-label="Telegram sticker set" className="scroll-mt-4">
+          <Card className="p-4 sm:p-6">
+            <TelegramSetImporter
+              // A different set gets a fresh picker (selection, progress).
+              key={telegramSet.name}
+              set={telegramSet}
+              fontFamily={captionFont}
+              room={pack.room}
+              disabled={converting || exporting || load !== null}
+              onAdd={pack.add}
+              onEdit={handleFile}
+              onBusyChange={setBatchRunning}
+              onClose={() => setTelegramSet(null)}
+            />
+          </Card>
+        </section>
+      ) : null}
 
       {media ? (
         <section ref={editorRef} aria-label="Sticker editor" className="scroll-mt-4">
@@ -558,13 +818,21 @@ export function StickerStudio() {
             ) : null}
 
             <Editor
+              // A different file gets a fresh editor: no recording or sound preview carries over.
+              key={mediaVersion}
               media={media}
-              settings={settings}
+              project={project}
               fontFamily={captionFont}
               converting={converting}
-              locked={exporting}
+              locked={exporting || batchRunning}
               progress={progress}
-              onChange={(patch) => setSettings((previous) => ({ ...previous, ...patch }))}
+              addingSound={studio.addingSound}
+              libraryEnabled={soundLibraryEnabled}
+              onChange={studio.changePicture}
+              onLayer={studio.changeLayer}
+              onRemoveLayer={studio.removeLayer}
+              onEvenLoudness={studio.setEvenLoudness}
+              onAddSound={studio.addSound}
               onConvert={convert}
               onCancel={cancelConvert}
             />
@@ -579,9 +847,10 @@ export function StickerStudio() {
               result={result.sticker}
               previewUrl={result.url}
               fileName={result.name}
-              stale={result.madeFrom !== madeFrom}
-              inPack={inPack}
-              packFull={pack.length >= PACK_MAX}
+              stale={result.pictureKey !== pictureKey || result.soundKey !== soundKey}
+              sound={result.sound}
+              pack={packLink}
+              packFull={pack.room <= 0}
               onAddToPack={addResultToPack}
               gallery={gallery}
               onMakeGallery={makeGalleryFile}
@@ -590,15 +859,32 @@ export function StickerStudio() {
         </section>
       ) : null}
 
-      {pack.length > 0 ? (
+      {pack.entries.length > 0 ? (
         <section aria-label="Sticker pack">
           <Card className="p-4 sm:p-6">
             <PackTray
-              entries={pack}
-              meta={packMeta}
-              onMetaChange={changePackMeta}
-              onRemove={removePackEntry}
-              onClear={clearPackEntries}
+              entries={pack.entries}
+              meta={pack.meta}
+              editable={editable}
+              busy={busy}
+              onMetaChange={pack.changeMeta}
+              onEdit={(id) => void reopenProject(id)}
+              onRemove={pack.remove}
+              onClear={pack.clear}
+            />
+          </Card>
+        </section>
+      ) : null}
+
+      {projects.recent.length > 0 ? (
+        <section aria-label="Recent stickers">
+          <Card className="p-4 sm:p-6">
+            <RecentStickers
+              stickers={projects.recent}
+              openId={projectId}
+              busy={busy}
+              onOpen={(id) => void reopenProject(id)}
+              onDelete={deleteProject}
             />
           </Card>
         </section>

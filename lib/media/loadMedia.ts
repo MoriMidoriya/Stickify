@@ -1,3 +1,4 @@
+import { findSound, type SoundSource } from "@/lib/sound/source";
 import { drawImageSource, type DrawSource } from "@/lib/sticker/render";
 import { GifDecoder } from "./gifDecoder";
 import { formatFromHints, isVideoFormat, sniffFormat, type MediaFormat } from "./sniff";
@@ -41,6 +42,12 @@ export interface LoadedMedia {
   /** What the editor should draw right now while looping over [start, end). */
   previewFrame(start: number, end: number): Drawable | null;
   setPreviewPlaying(playing: boolean): void;
+  /** The file's own audio, or null for GIFs, images and silent videos. */
+  readonly audio: SoundSource | null;
+  /** Seconds into the preview loop right now; null when nothing moves (still images). */
+  previewPosition(start: number, end: number): number | null;
+  /** Jump the preview back to the start of the loop (used when recording begins). */
+  restartPreview(start: number): void;
   dispose(): void;
 }
 
@@ -61,6 +68,8 @@ export class RetryableDecodeError extends Error {
 }
 
 const MAX_IN_MEMORY_BYTES = 80 * 1024 * 1024;
+/** Telegram caps .tgs files at 64 KB; plain Lottie JSON can be larger. */
+const MAX_LOTTIE_BYTES = 8 * 1024 * 1024;
 /**
  * How much closer than 1/maxFps two kept frames may be, as a fraction of that
  * gap. Lets a 12.5 fps GIF pass a 12 fps cap untouched instead of losing every
@@ -117,6 +126,7 @@ class VideoMedia implements LoadedMedia {
     readonly height: number,
     readonly duration: number,
     private webcodecs: WebCodecsTrack | null,
+    readonly audio: SoundSource | null,
   ) {}
 
   static async open(blob: Blob, name: string): Promise<VideoMedia> {
@@ -162,6 +172,10 @@ class VideoMedia implements LoadedMedia {
       throw new MediaError("Couldn't work out how long that video is.");
     }
 
+    // The element stays muted: the video's sound is read separately and played
+    // by the sound engine, so it can be mixed, trimmed and exported.
+    const audio = await findSound(blob, { origin: webcodecs?.firstTimestamp ?? 0 });
+
     const media = new VideoMedia(
       name,
       video,
@@ -170,6 +184,7 @@ class VideoMedia implements LoadedMedia {
       video.videoHeight,
       duration,
       webcodecs,
+      audio,
     );
     // Kick off decoding so the first preview frame is ready quickly.
     video.play().catch(() => {
@@ -342,6 +357,15 @@ class VideoMedia implements LoadedMedia {
     }
   }
 
+  previewPosition(start: number, end: number): number | null {
+    // While seeking back to the loop start, currentTime already reports the target.
+    return Math.min(Math.max(0, this.video.currentTime - start), Math.max(0, end - start));
+  }
+
+  restartPreview(start: number): void {
+    if (!this.disposed) this.video.currentTime = start;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -351,6 +375,7 @@ class VideoMedia implements LoadedMedia {
     URL.revokeObjectURL(this.objectUrl);
     this.webcodecs?.input.dispose();
     this.webcodecs = null;
+    this.audio?.dispose();
   }
 }
 
@@ -358,6 +383,7 @@ class VideoMedia implements LoadedMedia {
 
 class GifMedia implements LoadedMedia {
   readonly kind: "animation" | "still";
+  readonly audio = null;
   readonly width: number;
   readonly height: number;
   readonly duration: number;
@@ -444,6 +470,18 @@ class GifMedia implements LoadedMedia {
     }
   }
 
+  previewPosition(start: number, end: number): number | null {
+    if (this.kind === "still") return null;
+    const span = Math.max(0.02, end - start);
+    const now = this.pausedAt ?? performance.now();
+    return (Math.max(0, now - this.clockStart) / 1000) % span;
+  }
+
+  restartPreview(): void {
+    this.clockStart = performance.now();
+    if (this.pausedAt !== null) this.pausedAt = this.clockStart;
+  }
+
   dispose(): void {}
 }
 
@@ -452,6 +490,7 @@ class GifMedia implements LoadedMedia {
 class StillMedia implements LoadedMedia {
   readonly kind = "still" as const;
   readonly duration = 0;
+  readonly audio = null;
   readonly width: number;
   readonly height: number;
   private readonly drawable: Drawable;
@@ -500,6 +539,12 @@ class StillMedia implements LoadedMedia {
 
   setPreviewPlaying(): void {}
 
+  previewPosition(): number | null {
+    return null;
+  }
+
+  restartPreview(): void {}
+
   dispose(): void {
     URL.revokeObjectURL(this.objectUrl);
   }
@@ -515,10 +560,19 @@ export async function loadMedia(blob: Blob, name: string): Promise<LoadedMedia> 
   const format: MediaFormat | null = sniffFormat(head) ?? formatFromHints(blob.type, name);
 
   if (!format) {
-    throw new MediaError("That isn't a GIF, video or image this app can read.");
+    throw new MediaError("That isn't a GIF, video, image or Telegram sticker this app can read.");
   }
 
   if (isVideoFormat(format)) return VideoMedia.open(blob, name);
+
+  if (format === "tgs" || format === "lottie") {
+    if (blob.size > MAX_LOTTIE_BYTES) {
+      throw new MediaError("That animation file is too large to open.");
+    }
+    // Loaded on demand: the Lottie renderer is only needed for Telegram stickers.
+    const { openLottie } = await import("./lottieMedia");
+    return openLottie(blob, name, format === "tgs");
+  }
 
   if (format === "gif") {
     if (blob.size > MAX_IN_MEMORY_BYTES) {

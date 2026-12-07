@@ -15,6 +15,17 @@ export interface PackSticker {
   webp: ArrayBuffer;
   /** 96x96 PNG, used as the pack's tray icon. */
   tray: ArrayBuffer;
+  /** Emoji WhatsApp files this sticker under (carried over from Telegram sets). */
+  emoji?: string;
+  /** The saved project this sticker was made from, so it can be edited again. */
+  projectId?: string;
+  /**
+   * The sticker's sound as an audio file. Pack files can't carry it yet (it
+   * goes into the .zip export next to the sticker); it is kept here so sound
+   * can be added to packs the day WhatsApp allows it.
+   */
+  sound?: ArrayBuffer;
+  soundExtension?: "m4a" | "wav";
 }
 
 export interface PackMeta {
@@ -56,6 +67,11 @@ export async function loadPack(): Promise<{ stickers: PackSticker[]; meta: PackM
 export async function addToPack(sticker: PackSticker, order: string[]): Promise<void> {
   await set(stickerKey(sticker.id), sticker, db());
   await set(ORDER_KEY, order, db());
+}
+
+/** Overwrite a sticker that is already in the pack, keeping its place. */
+export async function replaceInPack(sticker: PackSticker): Promise<void> {
+  await set(stickerKey(sticker.id), sticker, db());
 }
 
 export async function removeFromPack(id: string, order: string[]): Promise<void> {
