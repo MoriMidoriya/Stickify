@@ -13,12 +13,41 @@ export const STICKER_MARGIN = 16;
 
 export type FitMode = "fit" | "crop";
 
-export interface StickerStyle {
+/** How far the picture can be zoomed out and in. */
+export const MIN_ZOOM = 0.4;
+export const MAX_ZOOM = 4;
+/** How much smaller or larger than the automatic size captions can be made. */
+export const MIN_CAPTION_SCALE = 0.5;
+export const MAX_CAPTION_SCALE = 1.6;
+export const DEFAULT_CAPTION_COLOR = "#ffffff";
+
+/** Where the picture sits on the sticker. */
+export interface Framing {
+  /** The starting point: everything visible with a margin, or the square filled. */
   fit: FitMode;
+  /** 1 = exactly as `fit` places it; larger zooms in, smaller shrinks the picture. */
+  zoom?: number;
+  /**
+   * How far the picture's centre is moved from the middle of the sticker, as
+   * a fraction of the sticker's size (0.25 = a quarter of the sticker to the
+   * right or down).
+   */
+  offsetX?: number;
+  offsetY?: number;
+}
+
+export interface StickerStyle extends Framing {
   topText: string;
   bottomText: string;
   /** CSS font-family used for captions (must already be loaded). */
   fontFamily: string;
+  /** 1 = the automatic size. */
+  captionScale?: number;
+  /** Fill colour as #rrggbb; the outline is black or white, whichever stands out. */
+  captionColor?: string;
+  /** 0 = at its edge of the picture, 1 = in the middle. */
+  topTextShift?: number;
+  bottomTextShift?: number;
 }
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -56,9 +85,89 @@ export interface Layout {
   dh: number;
 }
 
-export function computeLayout(sourceWidth: number, sourceHeight: number, fit: FitMode): Layout {
+function within(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/** The picture's size on the sticker before anything is cut off, and its scale from source pixels. */
+function placedSize(sw: number, sh: number, fit: FitMode, zoom: number) {
+  const box = STICKER_SIZE - STICKER_MARGIN * 2;
+  const base = fit === "crop" ? STICKER_SIZE / Math.min(sw, sh) : Math.min(box / sw, box / sh);
+  const scale = base * zoom;
+  return { width: sw * scale, height: sh * scale, scale };
+}
+
+/**
+ * How far the picture may be moved each way, as fractions of the sticker's
+ * size. A picture larger than the sticker can move until its edge reaches the
+ * sticker's edge (it always covers it); a smaller one can move until it
+ * touches the edge (it always stays whole).
+ */
+export function offsetLimits(
+  sourceWidth: number,
+  sourceHeight: number,
+  framing: Pick<Framing, "fit" | "zoom">,
+): { x: number; y: number } {
+  const zoom = within(framing.zoom, MIN_ZOOM, MAX_ZOOM, 1);
+  const { width, height } = placedSize(Math.max(1, sourceWidth), Math.max(1, sourceHeight), framing.fit, zoom);
+  return {
+    x: Math.abs(width - STICKER_SIZE) / 2 / STICKER_SIZE,
+    y: Math.abs(height - STICKER_SIZE) / 2 / STICKER_SIZE,
+  };
+}
+
+/** Whether the picture is wider or taller than the sticker, so that part of it is cut off that way. */
+export function cutOff(
+  sourceWidth: number,
+  sourceHeight: number,
+  framing: Pick<Framing, "fit" | "zoom">,
+): { x: boolean; y: boolean } {
+  const zoom = within(framing.zoom, MIN_ZOOM, MAX_ZOOM, 1);
+  const { width, height } = placedSize(Math.max(1, sourceWidth), Math.max(1, sourceHeight), framing.fit, zoom);
+  return { x: width > STICKER_SIZE + 0.5, y: height > STICKER_SIZE + 0.5 };
+}
+
+/** A framing with every number filled in and inside what the picture allows. */
+export function clampFraming(sourceWidth: number, sourceHeight: number, framing: Framing): Required<Framing> {
+  const zoom = within(framing.zoom, MIN_ZOOM, MAX_ZOOM, 1);
+  const limits = offsetLimits(sourceWidth, sourceHeight, { fit: framing.fit, zoom });
+  return {
+    fit: framing.fit,
+    zoom,
+    offsetX: within(framing.offsetX, -limits.x, limits.x, 0),
+    offsetY: within(framing.offsetY, -limits.y, limits.y, 0),
+  };
+}
+
+export function computeLayout(sourceWidth: number, sourceHeight: number, framing: Framing): Layout {
   const sw = Math.max(1, sourceWidth);
   const sh = Math.max(1, sourceHeight);
+  const { fit, zoom, offsetX, offsetY } = clampFraming(sw, sh, framing);
+
+  if (zoom !== 1 || offsetX !== 0 || offsetY !== 0) {
+    // Zoomed or moved: place the whole picture, then keep the part that lands on the sticker.
+    const placed = placedSize(sw, sh, fit, zoom);
+    const left = STICKER_SIZE / 2 + offsetX * STICKER_SIZE - placed.width / 2;
+    const top = STICKER_SIZE / 2 + offsetY * STICKER_SIZE - placed.height / 2;
+    const dx = Math.max(0, Math.round(left));
+    const dy = Math.max(0, Math.round(top));
+    const even = (size: number) => Math.max(2, size - (size % 2));
+    const dw = even(Math.min(STICKER_SIZE, Math.round(left + placed.width)) - dx);
+    const dh = even(Math.min(STICKER_SIZE, Math.round(top + placed.height)) - dy);
+    const sx = Math.min(Math.max(0, (dx - left) / placed.scale), sw - 1);
+    const sy = Math.min(Math.max(0, (dy - top) / placed.scale), sh - 1);
+    return {
+      sx,
+      sy,
+      sw: Math.max(1, Math.min(sw - sx, dw / placed.scale)),
+      sh: Math.max(1, Math.min(sh - sy, dh / placed.scale)),
+      dx,
+      dy,
+      dw,
+      dh,
+    };
+  }
 
   if (fit === "crop") {
     // Centre-crop the source to a square and fill the whole canvas.
@@ -93,6 +202,25 @@ export function computeLayout(sourceWidth: number, sourceHeight: number, fit: Fi
   };
 }
 
+/**
+ * Where captions go: over the picture, but never in the sticker's outer
+ * margin. A picture that was shrunk leaves the captions the whole sticker,
+ * so text can sit around it.
+ */
+export function captionBox(layout: Layout, zoom: number | undefined) {
+  const left = STICKER_MARGIN;
+  const right = STICKER_SIZE - STICKER_MARGIN;
+  if (zoom !== undefined && zoom < 1) return { x: left, y: left, w: right - left, h: right - left };
+  const x = Math.max(left, layout.dx);
+  const y = Math.max(left, layout.dy);
+  return {
+    x,
+    y,
+    w: Math.max(1, Math.min(right, layout.dx + layout.dw) - x),
+    h: Math.max(1, Math.min(right, layout.dy + layout.dh) - y),
+  };
+}
+
 function wrapLines(ctx: Ctx2D, text: string, maxWidth: number): string[] {
   const lines: string[] = [];
   for (const paragraph of text.split(/\n/)) {
@@ -112,19 +240,42 @@ function wrapLines(ctx: Ctx2D, text: string, maxWidth: number): string[] {
   return lines;
 }
 
+interface CaptionLook {
+  fontFamily: string;
+  /** 1 = the automatic size. */
+  scale: number;
+  /** #rrggbb */
+  color: string;
+  /** 0 = at its edge of the box, 1 = in the middle. */
+  shift: number;
+}
+
+/** A valid #rrggbb colour, or white. */
+export function captionColor(value: string | undefined): string {
+  return value && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_CAPTION_COLOR;
+}
+
+/** Black around light text, white around dark text. */
+export function captionOutline(color: string): string {
+  const rgb = Number.parseInt(captionColor(color).slice(1), 16);
+  const brightness = (0.299 * (rgb >> 16) + 0.587 * ((rgb >> 8) & 255) + 0.114 * (rgb & 255)) / 255;
+  return brightness < 0.4 ? "#ffffff" : "#000000";
+}
+
 function drawCaption(
   ctx: Ctx2D,
   rawText: string,
   position: "top" | "bottom",
   box: { x: number; y: number; w: number; h: number },
-  fontFamily: string,
+  look: CaptionLook,
 ): void {
   const text = rawText.trim().toUpperCase();
   if (!text) return;
+  const { fontFamily } = look;
 
   const maxWidth = box.w * 0.94;
-  const maxSize = Math.round(Math.min(box.w, box.h * 1.4) * 0.15);
-  const minSize = 16;
+  const maxSize = Math.round(Math.min(box.w, box.h * 1.4) * 0.15 * look.scale);
+  const minSize = Math.round(16 * Math.min(1, look.scale));
 
   // Shrink until the caption fits in two lines and no line overflows.
   let size = Math.max(minSize, maxSize);
@@ -140,10 +291,12 @@ function drawCaption(
   const lineHeight = size * 1.12;
   const pad = Math.max(6, size * 0.2);
   const blockHeight = lines.length * lineHeight;
+  // From its edge of the box (shift 0) to the middle of it (shift 1).
+  const travel = Math.max(0, box.h / 2 - blockHeight / 2 - pad) * look.shift;
   const firstCenter =
     position === "top"
-      ? box.y + pad + lineHeight / 2
-      : box.y + box.h - pad - blockHeight + lineHeight / 2;
+      ? box.y + pad + travel + lineHeight / 2
+      : box.y + box.h - pad - travel - blockHeight + lineHeight / 2;
 
   ctx.save();
   ctx.textAlign = "center";
@@ -151,8 +304,8 @@ function drawCaption(
   ctx.lineJoin = "round";
   ctx.miterLimit = 2;
   ctx.lineWidth = Math.max(3, size / 5.5);
-  ctx.strokeStyle = "#000";
-  ctx.fillStyle = "#fff";
+  ctx.strokeStyle = captionOutline(look.color);
+  ctx.fillStyle = look.color;
   const centerX = box.x + box.w / 2;
   lines.forEach((line, index) => {
     const y = firstCenter + index * lineHeight;
@@ -194,7 +347,7 @@ export class StickerRenderer {
     detail = 1,
   ): void {
     const { ctx } = this;
-    const layout = computeLayout(sourceWidth, sourceHeight, style.fit);
+    const layout = computeLayout(sourceWidth, sourceHeight, style);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, STICKER_SIZE, STICKER_SIZE);
@@ -221,17 +374,17 @@ export class StickerRenderer {
     }
 
     if (style.topText || style.bottomText) {
-      const box =
-        style.fit === "crop"
-          ? {
-              x: STICKER_MARGIN,
-              y: STICKER_MARGIN,
-              w: STICKER_SIZE - STICKER_MARGIN * 2,
-              h: STICKER_SIZE - STICKER_MARGIN * 2,
-            }
-          : { x: layout.dx, y: layout.dy, w: layout.dw, h: layout.dh };
-      drawCaption(ctx, style.topText, "top", box, style.fontFamily);
-      drawCaption(ctx, style.bottomText, "bottom", box, style.fontFamily);
+      const box = captionBox(layout, style.zoom);
+      const look = {
+        fontFamily: style.fontFamily,
+        scale: within(style.captionScale, MIN_CAPTION_SCALE, MAX_CAPTION_SCALE, 1),
+        color: captionColor(style.captionColor),
+      };
+      drawCaption(ctx, style.topText, "top", box, { ...look, shift: within(style.topTextShift, 0, 1, 0) });
+      drawCaption(ctx, style.bottomText, "bottom", box, {
+        ...look,
+        shift: within(style.bottomTextShift, 0, 1, 0),
+      });
     }
   }
 

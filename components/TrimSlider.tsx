@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useRef, type PointerEvent } from "react";
 import { formatSeconds, formatTimecode } from "@/lib/client/files";
 import { Waveform } from "./sound/Waveform";
 import { cx } from "./ui";
@@ -19,6 +20,12 @@ interface TrimSliderProps {
   label?: string;
   /** Drawn behind the handles instead of the plain bar: a sound's waveform. */
   peaks?: Float32Array;
+  /**
+   * Asked on every animation frame for the moment that is playing right now
+   * (in the same seconds as `start` and `end`), or null when it isn't playing.
+   * Shown as a line moving over the waveform.
+   */
+  playhead?: () => number | null;
   onChange: (start: number, end: number) => void;
 }
 
@@ -31,10 +38,45 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/** A line over the waveform at the moment that is playing. Moves without re-rendering anything. */
+function Playhead({ read, duration }: { read: () => number | null; duration: number }) {
+  const line = useRef<HTMLDivElement>(null);
+  const latest = useRef(read);
+  useEffect(() => {
+    latest.current = read;
+  });
+
+  useEffect(() => {
+    let handle = requestAnimationFrame(function tick() {
+      const element = line.current;
+      if (element) {
+        const time = latest.current();
+        if (time === null || !(duration > 0)) {
+          element.style.opacity = "0";
+        } else {
+          element.style.opacity = "1";
+          element.style.left = `${Math.min(1, Math.max(0, time / duration)) * 100}%`;
+        }
+      }
+      handle = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [duration]);
+
+  return (
+    <div
+      ref={line}
+      aria-hidden
+      className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 rounded-full bg-fg opacity-0"
+    />
+  );
+}
+
 /**
  * Start/end trim control. Dragging a handle past the allowed length pushes the
- * other handle along, so one handle can slide the whole selection through a
- * long video.
+ * other handle along, and dragging the selected stretch between the handles
+ * slides the whole selection, so it can be moved through a long video or
+ * sound without changing its length.
  */
 export function TrimSlider({
   duration,
@@ -46,10 +88,14 @@ export function TrimSlider({
   disabled,
   label = "Trim",
   peaks,
+  playhead,
   onChange,
 }: TrimSliderProps) {
   const span = end - start;
   const lower = label.toLowerCase();
+  const track = useRef<HTMLDivElement>(null);
+  /** Where a drag of the whole selection began. */
+  const slide = useRef<{ pointer: number; x: number; start: number; end: number } | null>(null);
 
   function moveStart(value: number) {
     const nextStart = Math.min(Math.max(0, value), duration - minSpan);
@@ -70,12 +116,44 @@ export function TrimSlider({
   const position = (time: number) =>
     `calc(${duration > 0 ? time / duration : 0} * (100% - ${THUMB}px) + ${THUMB / 2}px)`;
 
+  /** Dragging the selected stretch slides it along as a whole, keeping its length. */
+  function beginSlide(event: PointerEvent<HTMLDivElement>) {
+    if (disabled || (event.pointerType === "mouse" && event.button !== 0)) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    slide.current = { pointer: event.pointerId, x: event.clientX, start, end };
+  }
+
+  function continueSlide(event: PointerEvent<HTMLDivElement>) {
+    const origin = slide.current;
+    const width = (track.current?.clientWidth ?? 0) - THUMB;
+    if (!origin || origin.pointer !== event.pointerId || width <= 0) return;
+    const length = origin.end - origin.start;
+    const moved = ((event.clientX - origin.x) / width) * duration;
+    const nextStart = round(Math.min(Math.max(0, origin.start + moved), Math.max(0, duration - length)));
+    onChange(nextStart, round(Math.min(duration, nextStart + length)));
+  }
+
+  function endSlide(event: PointerEvent<HTMLDivElement>) {
+    if (slide.current?.pointer === event.pointerId) slide.current = null;
+  }
+
+  /** The browser took the gesture over (to scroll the page): put the selection back where it was. */
+  function cancelSlide(event: PointerEvent<HTMLDivElement>) {
+    const origin = slide.current;
+    if (!origin || origin.pointer !== event.pointerId) return;
+    slide.current = null;
+    onChange(origin.start, origin.end);
+  }
+
+  // Nothing to slide when the selection already spans the whole thing.
+  const slidable = !disabled && duration - span > 0.01;
+
   const nudgeButton =
     "inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-surface-2 hover:text-fg disabled:opacity-40";
 
   return (
     <div>
-      <div className="relative h-11">
+      <div ref={track} className="relative h-11">
         {peaks ? (
           // Inset by half a handle, so each handle's centre sits on the moment it selects.
           <div
@@ -88,6 +166,7 @@ export function TrimSlider({
               to={duration > 0 ? end / duration : 1}
               disabled={disabled}
             />
+            {playhead ? <Playhead read={playhead} duration={duration} /> : null}
           </div>
         ) : (
           <>
@@ -101,6 +180,21 @@ export function TrimSlider({
             />
           </>
         )}
+        {slidable ? (
+          // Sits between the handles (which stay on top of it) and moves both at once.
+          <div
+            onPointerDown={beginSlide}
+            onPointerMove={continueSlide}
+            onPointerUp={endSlide}
+            onPointerCancel={cancelSlide}
+            title="Drag to move the selection"
+            className="absolute inset-y-0 cursor-grab touch-pan-y active:cursor-grabbing"
+            style={{
+              left: `calc(${position(start)} + ${THUMB / 2}px)`,
+              right: `calc(100% - ${position(end)} + ${THUMB / 2}px)`,
+            }}
+          />
+        ) : null}
         <input
           type="range"
           className="trim-range"

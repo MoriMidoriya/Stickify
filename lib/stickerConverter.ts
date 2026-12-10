@@ -9,7 +9,9 @@
  * The size guardrail is a search, not a blind retry loop: a handful of sample
  * frames are encoded at different settings to find the best quality that fits,
  * then the whole clip is encoded once. If the clip can't fit at a decent
- * quality, detail and then frame rate are reduced, in that order.
+ * quality, the frame rate is lowered to the lowest one the editor offers. A
+ * clip that is still too big is shrunk rather than refused: compressed harder
+ * and, if that isn't enough, given fewer frames (see lib/sticker/shrink.ts).
  */
 
 import { RetryableDecodeError, type LoadedMedia } from "@/lib/media/loadMedia";
@@ -17,6 +19,13 @@ import { getEncoderPool, type EncoderPool } from "@/lib/sticker/encoderPool";
 import type { EncodeSettings } from "@/lib/sticker/encoderProtocol";
 import { cropRgba, diffRect } from "@/lib/sticker/frameDiff";
 import { STICKER_SIZE, StickerRenderer, type StickerStyle } from "@/lib/sticker/render";
+import {
+  LOWEST_USUAL_QUALITY,
+  nextFrameRate,
+  shrunkFrameRates,
+  type SizeAnchor,
+} from "@/lib/sticker/shrink";
+import { planSizeSample, sizeFromSample, type SizeSample } from "@/lib/sticker/sizeSample";
 import { containerOverhead, muxAnimatedWebP, type AnimationFrame } from "@/lib/sticker/webpMux";
 
 /* WhatsApp's published sticker limits. */
@@ -76,7 +85,7 @@ export interface StickerResult {
   notes: string[];
 }
 
-/** The clip can't be squeezed under the limit; the user needs to shorten it. */
+/** The clip can't be squeezed under the limit even when shrunk; the user needs to shorten it. */
 export class StickerTooLargeError extends Error {
   constructor(readonly limit: number) {
     super("This clip is too long or detailed to fit in a WhatsApp sticker.");
@@ -85,6 +94,7 @@ export class StickerTooLargeError extends Error {
 }
 
 interface PlannedFrame {
+  /** Its position among the frames, and the name the encoder workers know it by. */
   id: number;
   x: number;
   y: number;
@@ -102,6 +112,11 @@ interface Extraction {
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new DOMException("Conversion cancelled", "AbortError");
+}
+
+/** Frames per second actually in an extraction (a frame that repeats the one before doesn't count). */
+function frameRate(extraction: Extraction): number {
+  return extraction.durationMs > 0 ? extraction.frames.length / (extraction.durationMs / 1000) : 0;
 }
 
 /** Render the requested range to 512x512 frames and hand the changed regions to the encoder. */
@@ -198,8 +213,7 @@ async function extractFrames(
 
 /** Estimates the size of the full animation from a handful of sample frames. */
 class SizeEstimator {
-  private readonly sampleIds: number[];
-  private readonly scale: number;
+  private readonly sample: SizeSample;
   private readonly overhead: number;
 
   constructor(
@@ -208,27 +222,15 @@ class SizeEstimator {
     sampleCount: number,
     private readonly signal: AbortSignal | undefined,
   ) {
-    const count = Math.min(sampleCount, frames.length);
-    const picked = new Set<number>();
-    for (let i = 0; i < count; i++) {
-      picked.add(count === 1 ? 0 : Math.round((i * (frames.length - 1)) / (count - 1)));
-    }
-    this.sampleIds = [...picked];
-
-    // Frames differ in size, so scale by pixel area rather than frame count.
-    const area = (frame: PlannedFrame) => frame.width * frame.height;
-    const totalArea = frames.reduce((sum, frame) => sum + area(frame), 0);
-    const sampleArea = this.sampleIds.reduce((sum, id) => sum + area(frames[id]), 0);
-    this.scale = totalArea / sampleArea;
+    // A frame's id is its position in the list, so the sample can be asked for by position.
+    this.sample = planSizeSample(frames, sampleCount);
     this.overhead = containerOverhead(frames.length);
   }
 
   async estimate(settings: EncodeSettings): Promise<number> {
     throwIfAborted(this.signal);
-    const encoded = await this.pool.encode(this.sampleIds, settings, false);
-    let bytes = 0;
-    for (const frame of encoded.values()) bytes += frame.size;
-    return bytes * this.scale + this.overhead;
+    const encoded = await this.pool.encode(this.sample.indexes, settings, false);
+    return sizeFromSample(this.sample, (id) => encoded.get(id)?.size ?? 0) + this.overhead;
   }
 }
 
@@ -248,7 +250,8 @@ async function bestQuality(
 
   let low = min;
   let high = max;
-  while (high - low > 2) {
+  // Down to a single step: near the bottom of the scale each one is several percent of the file.
+  while (high - low > 1) {
     const middle = (low + high) >> 1;
     if ((await estimate(middle)) <= target) low = middle;
     else high = middle;
@@ -299,18 +302,29 @@ interface LossyTier {
   softness: 0 | 1 | 2;
   minQuality: number;
   maxQuality: number;
+  /** How far below `minQuality` the clip may go when it turns out bigger than estimated. */
+  slack: number;
 }
 
-/** In order of preference: sharp first, then progressively softer and lower quality. */
+/** In order of preference: sharp first, then slightly softer. */
 const STANDARD_TIERS: LossyTier[] = [
-  { softness: 0, minQuality: 50, maxQuality: 90 },
-  { softness: 1, minQuality: 40, maxQuality: 80 },
+  { softness: 0, minQuality: 50, maxQuality: 90, slack: 6 },
+  { softness: 1, minQuality: 40, maxQuality: 80, slack: 6 },
 ];
-/** Only used at the lowest frame rate, when there is nothing else left to give up. */
-const LAST_RESORT_TIERS: LossyTier[] = [
-  { softness: 2, minQuality: 30, maxQuality: 70 },
-  { softness: 2, minQuality: 12, maxQuality: 29 },
-];
+/** For a clip that doesn't fit that way: kept sharp, compressed as hard as still looks acceptable. */
+const SHRUNK_TIER: LossyTier = {
+  softness: 0,
+  minQuality: LOWEST_USUAL_QUALITY,
+  maxQuality: 90,
+  slack: 2,
+};
+/** Only at the lowest frame rate, when there is nothing else left to give up. */
+const LAST_RESORT_TIER: LossyTier = {
+  softness: 0,
+  minQuality: 0,
+  maxQuality: LOWEST_USUAL_QUALITY - 1,
+  slack: 0,
+};
 
 /** Try exact (then near-exact) lossless. Great for flat-colour GIFs and logos. */
 async function tryLossless(
@@ -377,7 +391,8 @@ async function tryLossy(
 
     // Encode everything; if the estimate was optimistic, step down and retry.
     let quality = found.quality;
-    for (let attempt = 0; attempt < 5 && quality >= tier.minQuality - 6; attempt++) {
+    const lowest = Math.max(0, tier.minQuality - tier.slack);
+    for (let attempt = 0; attempt < 5 && quality >= lowest; attempt++) {
       const bytes = await encodeAnimation(pool, frames, settingsFor(quality), signal, onFraction);
       if (bytes.length <= target) {
         return {
@@ -455,81 +470,147 @@ export async function convertToSticker(request: ConvertRequest): Promise<Sticker
     const requestedFps = media.kind === "still" ? 1 : request.fps;
     const fpsLadder = [requestedFps, ...FPS_OPTIONS.filter((fps) => fps < requestedFps).reverse()];
 
+    const target = ANIMATED_LIMIT_BYTES * TARGET_RATIO;
+
+    const onEncodeFraction = (fraction: number) => report(0.6 + fraction * 0.38, "Encoding sticker…");
+    const onTuning = () => report(0.5, "Finding the best quality that fits…");
+    const extract = (fps: number, label: string) => {
+      report(0.02, `${label}…`);
+      return extractFrames(request, fps, pool, (fraction) =>
+        report(0.02 + fraction * 0.43, `${label}…`),
+      );
+    };
+    // One frame (a still image, or a clip where nothing moves) is a static sticker.
+    const encodeStill = () => {
+      report(0.6, "Encoding sticker…");
+      return encodeStatic(pool, STATIC_LIMIT_BYTES * TARGET_RATIO, signal);
+    };
+
     let extraction: Extraction | null = null;
     let extractedFps = 0;
     let encoded: Encoded | null = null;
-    let usedFps = requestedFps;
     let floorEstimate = Infinity;
+    /** Frames per second the clip has at the frame rate that was asked for. */
+    let fullRate = 0;
+    let shrunk = false;
 
+    /* The usual way: the chosen frame rate, then the lower ones the editor offers. */
     for (let level = 0; level < fpsLadder.length && !encoded; level++) {
       const fps = fpsLadder[level];
-      const isLastLevel = level === fpsLadder.length - 1;
-      const target = ANIMATED_LIMIT_BYTES * TARGET_RATIO;
 
-      // Skip a frame rate that clearly still won't fit (size scales with frame count).
-      if (extraction && !isLastLevel && floorEstimate * (fps / extractedFps) > target * 1.15) {
-        continue;
+      if (extraction) {
+        // Skip a frame rate that clearly still won't fit (size scales with frame count)...
+        if (floorEstimate * (fps / extractedFps) > target * 1.15) continue;
+        // ...and one that wouldn't drop any frames, which leaves nothing new to try.
+        if (frameRate(extraction) <= fps + 0.5) continue;
       }
+      extraction = await extract(
+        fps,
+        level === 0 ? "Reading frames" : `Still too big, retrying at ${fps} fps`,
+      );
+      extractedFps = fps;
+      if (level === 0) fullRate = frameRate(extraction);
 
-      // Re-extract only if a lower frame rate would actually drop frames.
-      const currentFps: number = extraction
-        ? extraction.frames.length / (extraction.durationMs / 1000)
-        : Infinity;
-      let freshExtraction = false;
-      if (!extraction || currentFps > fps + 0.5) {
-        const label =
-          level === 0 ? "Reading frames" : `Still too big, retrying at ${fps} fps`;
-        report(0.02, `${label}…`);
-        extraction = await extractFrames(request, fps, pool, (fraction) =>
-          report(0.02 + fraction * 0.43, `${label}…`),
-        );
-        extractedFps = fps;
-        freshExtraction = true;
-      }
-
-      // One frame (a still image, or a clip where nothing moves) is a static sticker.
       if (extraction.frames.length === 1) {
-        report(0.6, "Encoding sticker…");
-        encoded = await encodeStatic(pool, STATIC_LIMIT_BYTES * TARGET_RATIO, signal);
-        usedFps = 0;
+        encoded = await encodeStill();
         break;
       }
-
-      const onEncodeFraction = (fraction: number) =>
-        report(0.6 + fraction * 0.38, "Encoding sticker…");
-      const onTuning = () => report(0.5, "Finding the best quality that fits…");
 
       if (level === 0 && media.kind !== "video") {
         onTuning();
         encoded = await tryLossless(pool, extraction, target, signal, onEncodeFraction);
-        if (encoded) {
-          usedFps = fps;
-          break;
-        }
+        if (encoded) break;
       }
 
-      const tiers = [
-        ...(freshExtraction ? STANDARD_TIERS : []),
-        ...(isLastLevel ? LAST_RESORT_TIERS : []),
-      ];
-      if (tiers.length === 0) continue;
-      const attempt = await tryLossy(pool, extraction, tiers, target, signal, onTuning, onEncodeFraction);
+      const attempt = await tryLossy(
+        pool,
+        extraction,
+        STANDARD_TIERS,
+        target,
+        signal,
+        onTuning,
+        onEncodeFraction,
+      );
       floorEstimate = attempt.floorEstimate;
-      if (attempt.encoded) {
+      encoded = attempt.encoded;
+    }
+
+    /*
+     * Still too big: shrink it instead of giving up. The frames are compressed
+     * harder, at the highest frame rate that leaves them a usable quality; only
+     * the lowest frame rate may go below that.
+     */
+    if (!encoded && extraction && extraction.frames.length > 1) {
+      const onSqueezing = () => report(0.5, "Still too big, compressing harder…");
+      onSqueezing();
+
+      const rates = shrunkFrameRates(fpsLadder[fpsLadder.length - 1]);
+      const budget = target * 0.97;
+      // What the frames in hand need at the lowest usual quality tells which frame rate can fit.
+      const needed = await new SizeEstimator(pool, extraction.frames, SAMPLE_FRAMES, signal).estimate({
+        lossless: false,
+        quality: SHRUNK_TIER.minQuality,
+        method: LOSSY_METHOD,
+        softness: SHRUNK_TIER.softness,
+      });
+      let anchor: SizeAnchor = { bytes: needed, fps: frameRate(extraction) };
+      /** Whether the frames in hand have already been through SHRUNK_TIER. */
+      let tried = false;
+
+      for (
+        let index = nextFrameRate(rates, 0, anchor, budget);
+        index >= 0 && !encoded;
+        index = nextFrameRate(rates, index + 1, anchor, budget)
+      ) {
+        const fps = rates[index];
+        // As above: read the frames again only if that drops some of them.
+        if (frameRate(extraction) > fps + 0.5) {
+          extraction = await extract(fps, `Still too big, retrying at ${fps} fps`);
+          tried = false;
+          if (extraction.frames.length === 1) {
+            encoded = await encodeStill();
+            break;
+          }
+        }
+
+        const tiers = [
+          ...(tried ? [] : [SHRUNK_TIER]),
+          ...(index === rates.length - 1 ? [LAST_RESORT_TIER] : []),
+        ];
+        if (tiers.length === 0) continue;
+        const attempt = await tryLossy(
+          pool,
+          extraction,
+          tiers,
+          target,
+          signal,
+          onSqueezing,
+          onEncodeFraction,
+        );
+        tried = true;
         encoded = attempt.encoded;
-        usedFps = fps;
+        shrunk = encoded !== null;
+        anchor = { bytes: attempt.floorEstimate, fps: frameRate(extraction) };
       }
     }
 
     if (!encoded || !extraction) throw new StickerTooLargeError(ANIMATED_LIMIT_BYTES);
 
     const animated = extraction.frames.length > 1;
-    if (animated && usedFps < requestedFps) {
+    // Judged by what is in the file: a 10 fps GIF made at "15 fps" has lost no frames.
+    const slower = animated && frameRate(extraction) < fullRate - 0.5;
+    const squeezed =
+      shrunk && encoded.quality !== null && encoded.quality < STANDARD_TIERS[0].minQuality;
+    if (slower && squeezed) {
+      notes.push("Lowered the frame rate and compressed harder than usual to fit under the size limit");
+    } else if (slower) {
       notes.push("Lowered the frame rate to fit under the size limit");
+    } else if (squeezed) {
+      notes.push("Compressed harder than usual to fit under the size limit");
     }
     if (encoded.softness === 1) notes.push("Softened slightly so it stays clean at this size");
-    if (encoded.softness === 2) notes.push("Softened to keep a clip this long free of blocky artefacts");
     if (encoded.lossless) notes.push("Lossless: no quality lost");
+    if (shrunk) notes.push("Trim the clip shorter or zoom the picture out for a sharper, smoother sticker");
 
     report(0.99, "Finishing…");
     const trayIcon = await canvasToPng(extraction.trayCanvas);
@@ -543,7 +624,7 @@ export async function convertToSticker(request: ConvertRequest): Promise<Sticker
       animated,
       frameCount: extraction.frames.length,
       durationMs: animated ? extraction.durationMs : 0,
-      fps: animated ? extraction.frames.length / (extraction.durationMs / 1000) : 0,
+      fps: animated ? frameRate(extraction) : 0,
       lossless: encoded.lossless,
       quality: encoded.quality,
       softness: encoded.softness,

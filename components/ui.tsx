@@ -96,6 +96,81 @@ export function Segmented<T extends string | number>({
   );
 }
 
+/** An on/off switch. */
+export function Switch({
+  checked,
+  label,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cx(
+        "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        checked ? "bg-accent" : "bg-line",
+      )}
+    >
+      <span
+        className={cx(
+          "inline-block size-5 rounded-full bg-white shadow transition-transform",
+          checked ? "translate-x-6" : "translate-x-1",
+        )}
+      />
+    </button>
+  );
+}
+
+/** A labelled slider with its current value written out next to the label. */
+export function Slider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="flex items-baseline justify-between gap-3 text-xs">
+        <span className="font-medium text-fg">{label}</span>
+        <span className="tabular-nums text-muted">{display}</span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="mt-1 h-6 w-full accent-accent disabled:opacity-50"
+      />
+    </label>
+  );
+}
+
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={cx("rounded-2xl border border-line bg-surface shadow-card", className)}>

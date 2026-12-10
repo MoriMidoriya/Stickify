@@ -3,7 +3,7 @@ import { loadSoundClip } from "@/lib/sound/clip";
 import { clampLayer, originalLayer, type PictureSpan } from "@/lib/sound/timeline";
 import { newSoundId, type SoundClip } from "@/lib/sound/types";
 import type { LoadedProject, ProjectRecord, StoredClipInfo } from "./store";
-import type { StickerProject } from "./types";
+import { completePicture, type StickerProject } from "./types";
 
 /** Converting between the editor's live state and what is saved. */
 
@@ -45,13 +45,15 @@ export async function rebuildProject(saved: LoadedProject, media: LoadedMedia): 
 
   const end = animated ? Math.min(Math.max(0, record.picture.end), media.duration) : 0;
   const start = animated ? Math.min(Math.max(0, record.picture.start), Math.max(0, end - 0.05)) : 0;
-  const picture = { ...record.picture, start, end: end > start ? end : media.duration };
+  const picture = { ...completePicture(record.picture), start, end: end > start ? end : media.duration };
   const span: PictureSpan = animated
     ? { animated: true, start: picture.start, end: picture.end }
     : { animated: false, start: 0, end: 0 };
 
   const layers = record.sound.layers.flatMap((layer) => {
-    if (layer.source === "original") return media.audio ? [layer] : [];
+    if (layer.source === "original") {
+      return media.audio ? [clampLayer(layer, media.audio.duration, span)] : [];
+    }
     const clip = clips.find((candidate) => candidate.id === layer.clipId);
     return clip ? [clampLayer(layer, clip.duration, span)] : [];
   });
@@ -66,5 +68,6 @@ export async function rebuildProject(saved: LoadedProject, media: LoadedMedia): 
     picture,
     sound: { ...record.sound, layers },
     clips: clips.filter((clip) => used.has(clip.id)),
+    ownSoundSeconds: media.audio?.duration ?? 0,
   };
 }

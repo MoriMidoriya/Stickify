@@ -1,8 +1,10 @@
 "use client";
 
-import { ArrowRight, ClipboardPaste, Loader2, Upload } from "lucide-react";
+import { ArrowRight, ClipboardPaste, Loader2, Search, Upload } from "lucide-react";
 import { useRef, useState, type DragEvent, type FormEvent } from "react";
 import { toast } from "sonner";
+import { gifSearchEnabled, type GifResult } from "@/lib/client/gifs";
+import { GifSearch } from "./GifSearch";
 import { Button, cx } from "./ui";
 
 export interface SampleLink {
@@ -17,14 +19,17 @@ interface SourceInputProps {
   telegramEnabled: boolean;
   onUrl: (url: string) => void;
   onFile: (file: File) => void;
+  /** A GIF picked from the built-in search. */
+  onGif: (gif: GifResult) => void;
 }
 
 const ACCEPTED_FILES =
   "image/gif,image/webp,image/png,image/jpeg,video/mp4,video/webm,video/quicktime,.gif,.webp,.png,.jpg,.jpeg,.mp4,.m4v,.webm,.mov,.tgs";
 
-export function SourceInput({ busy, samples, telegramEnabled, onUrl, onFile }: SourceInputProps) {
+export function SourceInput({ busy, samples, telegramEnabled, onUrl, onFile, onGif }: SourceInputProps) {
   const [value, setValue] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [gifSearchOpen, setGifSearchOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   function submit(event: FormEvent) {
@@ -118,7 +123,21 @@ export function SourceInput({ busy, samples, telegramEnabled, onUrl, onFile }: S
         </Button>
       </form>
 
+      {gifSearchEnabled && gifSearchOpen ? (
+        <GifSearch busy={busy} onPick={onGif} onClose={() => setGifSearchOpen(false)} />
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
+        {gifSearchEnabled && !gifSearchOpen ? (
+          <button
+            type="button"
+            onClick={() => setGifSearchOpen(true)}
+            className="mr-1 inline-flex items-center gap-1.5 rounded-full border border-accent bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent hover:text-accent-fg"
+          >
+            <Search className="size-3.5" aria-hidden />
+            Search for a GIF
+          </button>
+        ) : null}
         <span className="text-xs text-muted">Try one:</span>
         {samples.map((sample) => (
           <button

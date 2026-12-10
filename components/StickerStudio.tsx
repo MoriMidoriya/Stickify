@@ -4,7 +4,8 @@ import { Film, FolderOpen, ImageIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UserError, downloadMedia, resolveLink } from "@/lib/client/api";
-import { nameFromUrl, slugify } from "@/lib/client/files";
+import { formatKb, nameFromUrl, slugify } from "@/lib/client/files";
+import type { GifResult } from "@/lib/client/gifs";
 import { downloadSound, lookupSound } from "@/lib/client/sounds";
 import { fetchTelegramSet, parseTelegramSetLink } from "@/lib/client/telegram";
 import { storeToken } from "@/lib/client/whatsappBot";
@@ -14,7 +15,7 @@ import { isAudioFile } from "@/lib/media/sniff";
 import { PACK_MAX } from "@/lib/pack/store";
 import { rebuildProject } from "@/lib/project/restore";
 import type { LoadedProject } from "@/lib/project/store";
-import type { PictureSettings, StickerProject } from "@/lib/project/types";
+import { stickerStyle, type PictureSettings, type StickerProject } from "@/lib/project/types";
 import { LIBRARY_NAME, parseLibraryLink } from "@/lib/shared/sounds";
 import type { ResolvedItem, TelegramSetSuccess } from "@/lib/shared/types";
 import { renderProjectMix } from "@/lib/sound/clip";
@@ -22,6 +23,7 @@ import { encodeSoundFile } from "@/lib/sound/encode";
 import { SoundError } from "@/lib/sound/source";
 import { killEncoderPool } from "@/lib/sticker/encoderPool";
 import {
+  STATIC_LIMIT_BYTES,
   StickerTooLargeError,
   convertToSticker,
   type ConvertProgress,
@@ -264,6 +266,20 @@ export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerS
     }
   }
 
+  /** Open a GIF picked from the built-in search. Its file comes straight from GIPHY. */
+  async function handleGif(gif: GifResult) {
+    if (engineBusy) return;
+    const controller = beginLoad();
+    setChoices([]);
+    try {
+      await loadItem(gif.media, controller, gif.title);
+    } catch (error) {
+      if (!isAbort(error) && !controller.signal.aborted) toast.error(messageFor(error));
+    } finally {
+      finishLoad(controller);
+    }
+  }
+
   async function handleChoice(index: number) {
     if (engineBusy || index === choiceIndex) return;
     const controller = beginLoad();
@@ -422,12 +438,7 @@ export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerS
         kept?.sticker ??
         (await convertToSticker({
           media: current,
-          style: {
-            fit: used.picture.fit,
-            topText: used.picture.topText,
-            bottomText: used.picture.bottomText,
-            fontFamily: usedFont,
-          },
+          style: stickerStyle(used.picture, usedFont),
           start: used.picture.start,
           end: used.picture.end,
           fps: used.picture.fps,
@@ -472,8 +483,12 @@ export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerS
     } catch (error) {
       if (controller.signal.aborted || isAbort(error)) return;
       if (error instanceof StickerTooLargeError) {
+        // Only reached once compressing harder and dropping frames wasn't enough either.
+        const limit = formatKb(error.limit);
         toast.error(
-          "This clip is too long or detailed to fit under WhatsApp's 500 KB limit, even at the lowest quality. Shorten the trim and try again.",
+          error.limit === STATIC_LIMIT_BYTES
+            ? `This picture is too detailed to fit under WhatsApp's ${limit} limit for still stickers. Zoom it out and try again.`
+            : `Even at the lowest quality and frame rate, this clip is too long or busy to fit under WhatsApp's ${limit} limit. Shorten the trim or zoom the picture out, then try again.`,
           { duration: 10_000 },
         );
       } else {
@@ -507,12 +522,7 @@ export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerS
       const used = result.settings;
       const file = await exportForGallery({
         media: current,
-        style: {
-          fit: used.fit,
-          topText: used.topText,
-          bottomText: used.bottomText,
-          fontFamily: result.fontFamily,
-        },
+        style: stickerStyle(used, result.fontFamily),
         start: used.start,
         end: used.end,
         fps: used.fps,
@@ -703,6 +713,7 @@ export function StickerStudio({ telegramEnabled, soundLibraryEnabled }: StickerS
           telegramEnabled={telegramEnabled}
           onUrl={handleUrl}
           onFile={handleFile}
+          onGif={handleGif}
         />
         {load ? (
           <div className="mt-4 rounded-xl border border-line bg-surface-2/60 p-3" aria-live="polite">

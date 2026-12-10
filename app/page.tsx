@@ -1,6 +1,7 @@
 import { HowToGuide } from "@/components/HowToGuide";
 import { StickerStudio } from "@/components/StickerStudio";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { gifSearchEnabled } from "@/lib/client/gifs";
 
 function Logo() {
   return (
@@ -32,7 +33,8 @@ export default function Home() {
             Turn any GIF or clip into a WhatsApp sticker
           </h1>
           <p className="mt-3 max-w-2xl text-base text-muted">
-            Paste a link from X, Tenor or GIPHY, or drop in a file. You get a 512×512 animated
+            Paste a link from X, Tenor or GIPHY, {gifSearchEnabled ? "search for a GIF, " : ""}or drop
+            in a file. You get a 512×512 animated
             sticker that fits WhatsApp&apos;s 500 KB limit, made right here in your browser. Add
             your voice or a sound to send it as a sound sticker.
           </p>

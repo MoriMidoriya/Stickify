@@ -23,6 +23,12 @@ export interface SoundLayer {
   fadeIn: number;
   fadeOut: number;
   muted: boolean;
+  /**
+   * The video's own audio only. Unset, it follows the picture trim: what is
+   * shown is what is heard, and `offset`, `trimStart` and `trimEnd` are
+   * ignored. True once its part or its starting moment was chosen by hand.
+   */
+  custom?: boolean;
 }
 
 export interface SoundSettings {

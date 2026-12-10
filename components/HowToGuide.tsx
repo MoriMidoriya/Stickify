@@ -1,6 +1,7 @@
 import { ChevronDown, Info, Package, Smartphone, Volume2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { COMPANION_DOWNLOAD } from "@/lib/client/companion";
+import { gifSearchEnabled } from "@/lib/client/gifs";
 
 /**
  * "How to add to WhatsApp" guide. Plain <details> elements: no JavaScript,
@@ -90,8 +91,9 @@ export function HowToGuide() {
             <Step number={2}>
               In the editor, open <strong>Sound</strong> and keep the clip&apos;s own sound,{" "}
               <strong>record your voice</strong>, add an <strong>audio file</strong>, or{" "}
-              <strong>find a sound</strong>. Trim it, set where it starts and how loud it is, then
-              press <strong>Create sticker</strong>.
+              <strong>find a sound</strong>. Under <strong>Adjust</strong>, each one can be trimmed,
+              started later, made louder or quieter and faded, the clip&apos;s own sound included.
+              Then press <strong>Create sticker</strong>.
             </Step>
             <Step number={3}>
               Press <strong>Open in WhatsApp Web</strong>. WhatsApp Web opens with a Stickify card
@@ -210,8 +212,22 @@ export function HowToGuide() {
               keep far more detail than a 10-second one.
             </li>
             <li>
+              A clip that is too long or busy to fit is not turned away. It is compressed harder
+              and, if that isn&apos;t enough, gets fewer frames per second, and the finished
+              sticker says so. For a sharper, smoother one, trim the clip shorter or zoom the
+              picture out.
+            </li>
+            <li>
+              To choose what the sticker shows, pick <strong>Crop to square</strong> or move the{" "}
+              <strong>Zoom</strong> slider, then drag the preview. Zooming out makes the picture
+              smaller on the sticker.
+            </li>
+            <li>
               Your files are converted in your browser and never uploaded. Only a link you paste is
               sent to the server, to find the GIF or video behind it.
+              {gifSearchEnabled
+                ? " What you type into the GIF search goes from your browser to GIPHY, and the GIFs come straight from GIPHY."
+                : null}
             </li>
           </ul>
         </Route>

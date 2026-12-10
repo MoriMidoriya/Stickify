@@ -41,6 +41,14 @@ export class SoundPreview {
     return this.context !== null && this.context.state !== "running";
   }
 
+  /** How many seconds into the sound playback is right now, or null while nothing plays. */
+  get position(): number | null {
+    const { context, player, mix } = this;
+    if (!context || !player || !mix || !(mix.duration > 0)) return null;
+    const at = context.currentTime - this.startedAt + this.startedFrom;
+    return this.looping ? at % mix.duration : Math.min(at, mix.duration);
+  }
+
   /** Call from a tap or click, which is what browsers require before playing sound. */
   unlock(): void {
     if (this.disposed) return;

@@ -29,7 +29,7 @@ export function useStickerProject() {
       type: "open",
       animated: media.kind !== "still",
       end: Math.min(media.duration, DEFAULT_STICKER_SECONDS),
-      hasAudio: media.audio !== null,
+      ownSoundSeconds: media.audio?.duration ?? 0,
       layerId: newSoundId(),
     });
   }

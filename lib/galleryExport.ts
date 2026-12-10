@@ -98,10 +98,32 @@ interface OutputRect {
   height: number;
 }
 
+function isCaptioned(style: StickerStyle): boolean {
+  return style.topText.trim() !== "" || style.bottomText.trim() !== "";
+}
+
+function isShrunk(style: StickerStyle): boolean {
+  return style.zoom !== undefined && style.zoom < 1;
+}
+
+/**
+ * How the picture is drawn for the gallery file. The file holds the picture
+ * only, without the empty space around it, so a picture that was made smaller
+ * on the sticker is drawn at its full size instead: shrinking it would only
+ * make the file less sharp. (With captions around it the whole sticker is
+ * kept, see artworkRect.)
+ */
+function galleryStyle(style: StickerStyle): StickerStyle {
+  return isShrunk(style) && !isCaptioned(style) ? { ...style, zoom: 1, offsetX: 0, offsetY: 0 } : style;
+}
+
 /** The part of the 512x512 sticker canvas that holds artwork. */
 function artworkRect(sourceWidth: number, sourceHeight: number, style: StickerStyle): OutputRect {
-  if (style.fit === "crop") return { x: 0, y: 0, width: STICKER_SIZE, height: STICKER_SIZE };
-  const layout = computeLayout(sourceWidth, sourceHeight, style.fit);
+  // Captions around a shrunken picture sit outside it, so the whole sticker is kept.
+  if (isCaptioned(style) && isShrunk(style)) {
+    return { x: 0, y: 0, width: STICKER_SIZE, height: STICKER_SIZE };
+  }
+  const layout = computeLayout(sourceWidth, sourceHeight, style);
   return { x: layout.dx, y: layout.dy, width: layout.dw, height: layout.dh };
 }
 
@@ -300,7 +322,8 @@ async function hasPictureAndSound(blob: Blob): Promise<boolean> {
  * @throws DOMException (AbortError) when cancelled through the signal.
  */
 export async function exportForGallery(request: GalleryRequest): Promise<GalleryFile> {
-  const { media, style, signal } = request;
+  const { media, signal } = request;
+  const style = galleryStyle(request.style);
   const abortSignal = signal ?? new AbortController().signal;
   const isStill = media.kind === "still";
   // Only a video can carry sound.

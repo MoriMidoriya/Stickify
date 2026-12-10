@@ -16,13 +16,22 @@ const WAVEFORM_CHUNK_SECONDS = 20;
 /** Past this point a very long file's waveform is left flat rather than read to the end. */
 const WAVEFORM_MAX_SECONDS = 15 * 60;
 
-async function readPeaks(source: SoundSource, buckets: number): Promise<Float32Array> {
+/**
+ * The waveform of a whole sound: the loudest level of each of its slices.
+ * Reading stops early (leaving the rest flat) once `signal` is aborted.
+ */
+export async function readSoundPeaks(
+  source: SoundSource,
+  signal?: AbortSignal,
+  buckets: number = WAVEFORM_BUCKETS,
+): Promise<Float32Array> {
   const peaks = new Float32Array(buckets);
   const bucketSeconds = source.duration / buckets;
   if (!(bucketSeconds > 0)) return peaks;
   const perChunk = Math.max(1, Math.floor(WAVEFORM_CHUNK_SECONDS / bucketSeconds));
 
   for (let first = 0; first < buckets; first += perChunk) {
+    if (signal?.aborted) break;
     const count = Math.min(perChunk, buckets - first);
     const start = first * bucketSeconds;
     if (start >= WAVEFORM_MAX_SECONDS) break;
@@ -51,7 +60,7 @@ export async function loadSoundClip(
   if (!(source.duration > 0.05)) throw new SoundError("That sound is too short to use.");
   let peaks: Float32Array;
   try {
-    peaks = await readPeaks(source, WAVEFORM_BUCKETS);
+    peaks = await readSoundPeaks(source);
   } catch {
     throw new SoundError("Couldn't read that audio file. Try an MP3, M4A, WAV or OGG file.");
   }

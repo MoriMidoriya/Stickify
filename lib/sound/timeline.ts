@@ -43,12 +43,18 @@ export function isAudible(layer: SoundLayer): boolean {
   return !layer.muted && layer.gain > 0 && layerLength(layer) > 0;
 }
 
+/** Whether a layer is the video's own sound, still tied to the picture trim. */
+export function followsPicture(layer: SoundLayer): boolean {
+  return layer.source === "original" && !layer.custom;
+}
+
 /**
- * The video's own sound always follows the picture trim: whatever part of the
- * video the sticker shows is the part that is heard.
+ * The layer as the mixer should play it. The video's own sound follows the
+ * picture trim (whatever part of the video the sticker shows is the part that
+ * is heard) until its part or timing is chosen by hand.
  */
 export function resolveLayer(layer: SoundLayer, picture: PictureSpan): SoundLayer {
-  if (layer.source !== "original") return layer;
+  if (!followsPicture(layer)) return layer;
   return { ...layer, offset: 0, trimStart: picture.start, trimEnd: Math.max(picture.start, picture.end) };
 }
 
@@ -67,7 +73,7 @@ export function stickerLength(picture: PictureSpan, layers: readonly SoundLayer[
 }
 
 /**
- * The longest stretch of an added sound that can be used. On a moving sticker
+ * The longest stretch of a sound that can be used. On a moving sticker
  * it can't outlast the picture; on a still image it can run to the still limit.
  */
 export function maxLayerLength(picture: PictureSpan): number {
@@ -76,10 +82,21 @@ export function maxLayerLength(picture: PictureSpan): number {
     : STILL_SOUND_MAX_SECONDS;
 }
 
-/** Keep a layer's numbers inside what its sound and the sticker allow. */
+/**
+ * Keep a layer's numbers inside what its sound and the sticker allow.
+ * `sourceDuration` is the length of the layer's sound: the added sound, or
+ * the video's own audio.
+ */
 export function clampLayer(layer: SoundLayer, sourceDuration: number, picture: PictureSpan): SoundLayer {
-  if (layer.source === "original") {
-    return { ...layer, gain: clamp(layer.gain, 0, MAX_GAIN), fadeIn: 0, fadeOut: 0 };
+  // Fades keep the length that was asked for, even while the sound is shorter
+  // than that: fitFades() shortens them when it is played, and they are whole
+  // again as soon as the selection grows back.
+  const fadeIn = tidy(clamp(layer.fadeIn, 0, MAX_FADE_SECONDS));
+  const fadeOut = tidy(clamp(layer.fadeOut, 0, MAX_FADE_SECONDS));
+
+  if (followsPicture(layer)) {
+    // Its part and position come from the picture; only volume and fades are its own.
+    return { ...layer, gain: clamp(layer.gain, 0, MAX_GAIN), fadeIn, fadeOut };
   }
   const duration = Math.max(0, sourceDuration);
   const shortest = Math.min(MIN_SOUND_SECONDS, duration);
@@ -93,18 +110,32 @@ export function clampLayer(layer: SoundLayer, sourceDuration: number, picture: P
   const room = picture.animated ? longest - shortest : STILL_SOUND_MAX_SECONDS - length;
   const offset = clamp(layer.offset, 0, room);
 
-  const fadeIn = clamp(layer.fadeIn, 0, Math.min(MAX_FADE_SECONDS, length));
-  const fadeOut = clamp(layer.fadeOut, 0, Math.min(MAX_FADE_SECONDS, length - fadeIn));
-
   return {
     ...layer,
     trimStart: tidy(trimStart),
     trimEnd: tidy(trimEnd),
     offset: tidy(offset),
     gain: clamp(layer.gain, 0, MAX_GAIN),
-    fadeIn: tidy(fadeIn),
-    fadeOut: tidy(fadeOut),
+    fadeIn,
+    fadeOut,
   };
+}
+
+/**
+ * The fades as they are actually played over `length` seconds of sound: each
+ * at most MAX_FADE_SECONDS, and shortened in proportion when together they
+ * are longer than the sound.
+ */
+export function fitFades(fadeIn: number, fadeOut: number, length: number): { fadeIn: number; fadeOut: number } {
+  let fitIn = clamp(fadeIn, 0, MAX_FADE_SECONDS);
+  let fitOut = clamp(fadeOut, 0, MAX_FADE_SECONDS);
+  const room = Math.max(0, length);
+  if (fitIn + fitOut > room) {
+    const scale = room / (fitIn + fitOut);
+    fitIn *= scale;
+    fitOut *= scale;
+  }
+  return { fadeIn: fitIn, fadeOut: fitOut };
 }
 
 /** A new layer for an added sound: from its beginning, at the start of the sticker. */
@@ -170,13 +201,7 @@ export function placeLayer(layer: SoundLayer, total: number): Placement | null {
   const length = Math.min(layerLength(layer), total - at);
   if (!(length > 0.001)) return null;
 
-  let fadeIn = Math.min(Math.max(0, layer.fadeIn), MAX_FADE_SECONDS);
-  let fadeOut = Math.min(Math.max(0, layer.fadeOut), MAX_FADE_SECONDS);
-  if (fadeIn + fadeOut > length) {
-    const scale = length / (fadeIn + fadeOut);
-    fadeIn *= scale;
-    fadeOut *= scale;
-  }
+  const { fadeIn, fadeOut } = fitFades(layer.fadeIn, layer.fadeOut, length);
   return {
     at,
     sourceStart: Math.max(0, layer.trimStart),

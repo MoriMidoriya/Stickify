@@ -7,9 +7,11 @@ import {
   defaultClipLayer,
   envelope,
   exceedsWhatsApp,
+  followsPicture,
   isAudible,
   layerLength,
   originalLayer,
+  fitFades,
   placeLayer,
   resolveLayer,
   stickerLength,
@@ -68,6 +70,46 @@ describe("resolveLayer", () => {
     const layer = clip({ offset: 1 });
     expect(resolveLayer(layer, video)).toBe(layer);
   });
+
+  it("leaves the video's own sound alone once it was set by hand", () => {
+    const layer = { ...originalLayer("o"), custom: true, offset: 1, trimStart: 8, trimEnd: 10 };
+    expect(resolveLayer(layer, video)).toBe(layer);
+    expect(followsPicture(layer)).toBe(false);
+    expect(followsPicture(originalLayer("o"))).toBe(true);
+    expect(followsPicture(clip())).toBe(false);
+  });
+});
+
+describe("clampLayer, for the video's own sound", () => {
+  it("keeps its fades while it follows the picture", () => {
+    const layer = clampLayer({ ...originalLayer("o"), gain: 9, fadeIn: 1, fadeOut: 5 }, 30, video);
+    expect(layer).toMatchObject({ gain: MAX_GAIN, fadeIn: 1, fadeOut: MAX_FADE_SECONDS });
+  });
+
+  it("remembers fades longer than a short picture, and plays them shorter", () => {
+    const brief: PictureSpan = { animated: true, start: 0, end: 1.5 };
+    const short = clampLayer({ ...originalLayer("o"), fadeIn: 2, fadeOut: 2 }, 30, brief);
+    expect(short).toMatchObject({ fadeIn: 2, fadeOut: 2 });
+    const placement = placeLayer(resolveLayer(short, brief), 1.5);
+    expect(placement?.fadeIn).toBeCloseTo(0.75);
+    expect(placement?.fadeOut).toBeCloseTo(0.75);
+  });
+
+  it("leaves part and position to the picture while it follows it", () => {
+    const layer = clampLayer({ ...originalLayer("o"), offset: 3, trimStart: 7, trimEnd: 99 }, 30, video);
+    expect(resolveLayer(layer, video)).toMatchObject({ offset: 0, trimStart: 2, trimEnd: 6 });
+  });
+
+  it("treats it like an added sound once it was set by hand", () => {
+    const layer = clampLayer(
+      { ...originalLayer("o"), custom: true, offset: 1, trimStart: 20, trimEnd: 99 },
+      30,
+      video,
+    );
+    // No longer than the picture (4 s), and inside the video's 30 s of sound.
+    expect(layer).toMatchObject({ custom: true, offset: 1, trimStart: 20, trimEnd: 24 });
+    expect(clampLayer({ ...layer, trimStart: 29.5, trimEnd: 40 }, 30, video).trimEnd).toBe(30);
+  });
 });
 
 describe("clampLayer", () => {
@@ -98,7 +140,35 @@ describe("clampLayer", () => {
     const layer = clampLayer(clip({ gain: 9, fadeIn: 5, fadeOut: 5, trimEnd: 3 }), 10, video);
     expect(layer.gain).toBe(MAX_GAIN);
     expect(layer.fadeIn).toBe(MAX_FADE_SECONDS);
-    expect(layer.fadeIn + layer.fadeOut).toBeLessThanOrEqual(layerLength(layer));
+    expect(layer.fadeOut).toBe(MAX_FADE_SECONDS);
+    expect(clampLayer(clip({ fadeIn: -1, fadeOut: Number.NaN }), 10, video)).toMatchObject({ fadeIn: 0, fadeOut: 0 });
+  });
+
+  it("keeps the fades that were asked for while the selection is squeezed", () => {
+    // Dragging a handle across the other one leaves a sliver for a moment.
+    const squeezed = clampLayer(clip({ fadeIn: 1, fadeOut: 0.5, trimStart: 2, trimEnd: 2.1 }), 10, video);
+    expect(layerLength(squeezed)).toBeCloseTo(0.1);
+    expect(squeezed).toMatchObject({ fadeIn: 1, fadeOut: 0.5 });
+    // ...and they are whole again once it is widened.
+    const widened = clampLayer({ ...squeezed, trimEnd: 5 }, 10, video);
+    expect(placeLayer(widened, 4)).toMatchObject({ fadeIn: 1, fadeOut: 0.5 });
+  });
+});
+
+describe("fitFades", () => {
+  it("leaves fades that fit alone", () => {
+    expect(fitFades(0.5, 1, 4)).toEqual({ fadeIn: 0.5, fadeOut: 1 });
+  });
+
+  it("shortens both in proportion when they don't fit", () => {
+    const { fadeIn, fadeOut } = fitFades(1, 0.5, 0.6);
+    expect(fadeIn).toBeCloseTo(0.4);
+    expect(fadeOut).toBeCloseTo(0.2);
+  });
+
+  it("is silent about a sound with no length", () => {
+    expect(fitFades(1, 1, 0)).toEqual({ fadeIn: 0, fadeOut: 0 });
+    expect(fitFades(9, 0, 10).fadeIn).toBe(MAX_FADE_SECONDS);
   });
 
   it("copes with a sound shorter than the minimum selection", () => {
